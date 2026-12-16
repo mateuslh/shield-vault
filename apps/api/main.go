@@ -121,10 +121,21 @@ const memberSectorIDs = `SELECT m.sector WHERE m.sector IS NOT NULL
 
 const activeToken = ` WHERE t.digest=$1 AND (t.expires IS NULL OR t.expires>now())`
 
-const credentialScope = ` FROM tokens t JOIN members m ON m.id=t.member
+// These predicates use the member alias m and take the resource's vault expression.
+func directVaultAccess(vault string) string {
+	return `EXISTS (SELECT 1 FROM vault_member_grants vg WHERE vg.member=m.id AND vg.vault=` + vault + `)`
+}
+
+func inheritedVaultAccess(vault string) string {
+	return `EXISTS (SELECT 1 FROM vault_sector_grants vg WHERE vg.sector IN (` + memberSectorIDs + `) AND vg.vault=` + vault + `)`
+}
+
+var credentialScope = ` FROM tokens t JOIN members m ON m.id=t.member
  LEFT JOIN secrets x ON x.vault=$2 AND x.name=$3 AND x.published AND (
    EXISTS (SELECT 1 FROM grants g WHERE g.member=m.id AND g.vault=x.vault AND g.name=x.name)
    OR EXISTS (SELECT 1 FROM sector_grants sg WHERE sg.sector IN (` + memberSectorIDs + `) AND sg.vault=x.vault AND sg.name=x.name)
+   OR ` + directVaultAccess("x.vault") + `
+   OR ` + inheritedVaultAccess("x.vault") + `
  )`
 
 func (s service) read(w http.ResponseWriter, r *http.Request) {

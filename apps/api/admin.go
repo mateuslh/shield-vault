@@ -29,6 +29,18 @@ func (s service) registerAdmin(mux *http.ServeMux) {
 		})
 	}
 	handle("GET /v1/admin/state", s.state)
+	handle("PUT /v1/admin/member-vault-grants/{member}/{vault}", func(w http.ResponseWriter, r *http.Request) {
+		s.change(w, r, false, `INSERT INTO vault_member_grants(member,vault) VALUES($1,$2) ON CONFLICT DO NOTHING`, r.PathValue("member"), r.PathValue("vault"))
+	})
+	handle("DELETE /v1/admin/member-vault-grants/{member}/{vault}", func(w http.ResponseWriter, r *http.Request) {
+		s.change(w, r, false, `DELETE FROM vault_member_grants WHERE member=$1 AND vault=$2`, r.PathValue("member"), r.PathValue("vault"))
+	})
+	handle("PUT /v1/admin/sector-vault-grants/{sector}/{vault}", func(w http.ResponseWriter, r *http.Request) {
+		s.change(w, r, false, `INSERT INTO vault_sector_grants(sector,vault) VALUES($1,$2) ON CONFLICT DO NOTHING`, r.PathValue("sector"), r.PathValue("vault"))
+	})
+	handle("DELETE /v1/admin/sector-vault-grants/{sector}/{vault}", func(w http.ResponseWriter, r *http.Request) {
+		s.change(w, r, false, `DELETE FROM vault_sector_grants WHERE sector=$1 AND vault=$2`, r.PathValue("sector"), r.PathValue("vault"))
+	})
 	handle("GET /v1/admin/browse/{resource}", s.browse)
 	handle("GET /v1/admin/secrets/{vault}/{name}/fields", s.adminFields)
 	handle("PUT /v1/admin/secrets/{vault}/{name}/fields/{field}", s.changeField)
@@ -79,7 +91,9 @@ func (s service) state(w http.ResponseWriter, r *http.Request) {
    SELECT m.*, t.expires, t.member IS NOT NULL AS has_token, ARRAY(`+memberSectorIDs+`) AS sectors FROM members m LEFT JOIN tokens t ON t.member=m.id) m),
  'grants', (SELECT coalesce(json_agg(g ORDER BY member,vault,name),'[]') FROM grants g),
  'sectors', (SELECT coalesce(json_agg(s ORDER BY label,id),'[]') FROM sectors s),
- 'sector_grants', (SELECT coalesce(json_agg(sg ORDER BY sector,vault,name),'[]') FROM sector_grants sg)
+ 'sector_grants', (SELECT coalesce(json_agg(sg ORDER BY sector,vault,name),'[]') FROM sector_grants sg),
+ 'member_vault_grants', (SELECT coalesce(json_agg(vg ORDER BY member,vault),'[]') FROM vault_member_grants vg),
+ 'sector_vault_grants', (SELECT coalesce(json_agg(vg ORDER BY sector,vault),'[]') FROM vault_sector_grants vg)
  )`).Scan(&body)
 	if err != nil {
 		storageError(w, err)

@@ -43,3 +43,15 @@ CREATE TABLE IF NOT EXISTS browser_sessions (
  expires timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS browser_sessions_expires_idx ON browser_sessions(expires);
+CREATE TABLE IF NOT EXISTS vault_member_grants (
+ member text REFERENCES members ON DELETE CASCADE,
+ vault text REFERENCES vaults ON DELETE CASCADE,
+ PRIMARY KEY(member,vault)
+);
+CREATE INDEX IF NOT EXISTS vault_member_grants_vault_idx ON vault_member_grants(vault,member);
+CREATE TABLE IF NOT EXISTS vault_sector_grants (
+ sector text REFERENCES sectors ON DELETE CASCADE,
+ vault text REFERENCES vaults ON DELETE CASCADE,
+ PRIMARY KEY(sector,vault)
+);
+CREATE INDEX IF NOT EXISTS vault_sector_grants_vault_idx ON vault_sector_grants(vault,sector);

@@ -89,7 +89,8 @@ func (s service) browse(w http.ResponseWriter, r *http.Request) {
 		s.queryPage(w, r, p, `SELECT m.id,m.label,t.expires,t.member IS NOT NULL AS has_token,
     ARRAY(SELECT sc.id FROM sectors sc WHERE sc.id IN (`+memberSectorIDs+`) ORDER BY sc.label,sc.id) AS sectors,
     ARRAY(SELECT sc.label FROM sectors sc WHERE sc.id IN (`+memberSectorIDs+`) ORDER BY sc.label,sc.id) AS sector_labels,
-    (SELECT count(*) FROM grants g WHERE g.member=m.id) AS direct_count
+    (SELECT count(*) FROM grants g WHERE g.member=m.id) AS direct_count,
+    (SELECT count(*) FROM vault_member_grants vg WHERE vg.member=m.id) AS vault_count
     FROM members m LEFT JOIN tokens t ON t.member=m.id WHERE
     strpos(lower(concat_ws(' ',m.id,m.label)),lower($1))>0 OR EXISTS
     (SELECT 1 FROM sectors sc WHERE sc.id IN (`+memberSectorIDs+`) AND strpos(lower(sc.label),lower($1))>0)`,
@@ -97,32 +98,63 @@ func (s service) browse(w http.ResponseWriter, r *http.Request) {
 	case "sectors":
 		s.queryPage(w, r, p, `SELECT sc.*,
     (SELECT count(*) FROM members m WHERE m.sector=sc.id)+(SELECT count(*) FROM member_sectors ms WHERE ms.sector=sc.id) AS member_count,
-    (SELECT count(*) FROM sector_grants sg WHERE sg.sector=sc.id) AS credential_count
+    (SELECT count(*) FROM sector_grants sg WHERE sg.sector=sc.id) AS credential_count,
+    (SELECT count(*) FROM vault_sector_grants vg WHERE vg.sector=sc.id) AS vault_count
     FROM sectors sc WHERE strpos(lower(concat_ws(' ',sc.id,sc.label)),lower($1))>0`, "label,id")
 	case "permissions":
 		s.permissionPage(w, r, p)
+	case "permission-vaults":
+		s.permissionVaults(w, r, p)
 	default:
 		fail(w, 404, "Catálogo indisponível.")
 	}
 }
 
-func (s service) permissionPage(w http.ResponseWriter, r *http.Request, p pageRequest) {
+func (s service) permissionVaults(w http.ResponseWriter, r *http.Request, p pageRequest) {
 	scope, id := r.URL.Query().Get("scope"), r.URL.Query().Get("id")
 	if !slug.MatchString(id) {
 		fail(w, 400, "Identificador inválido.")
 		return
 	}
-	const match = ` WHERE strpos(lower(concat_ws(' ',x.vault,x.name,x.kind)),lower($1))>0`
-	if scope == "member" {
+	const match = ` WHERE strpos(lower(concat_ws(' ',v.id,v.description)),lower($1))>0`
+	switch scope {
+	case "member":
+		s.queryPage(w, r, p, `SELECT v.id,v.description,
+   (SELECT count(*) FROM secrets x WHERE x.vault=v.id) AS credential_count,
+   (SELECT count(*) FROM grants g WHERE g.member=m.id AND g.vault=v.id) AS selected_count,
+   `+directVaultAccess("v.id")+` AS granted, `+inheritedVaultAccess("v.id")+` AS inherited
+   FROM vaults v JOIN members m ON m.id=$4`+match, "id", id)
+	case "sector":
+		s.queryPage(w, r, p, `SELECT v.id,v.description,
+   (SELECT count(*) FROM secrets x WHERE x.vault=v.id) AS credential_count,
+   (SELECT count(*) FROM sector_grants sg WHERE sg.sector=sc.id AND sg.vault=v.id) AS selected_count,
+   EXISTS (SELECT 1 FROM vault_sector_grants vg WHERE vg.sector=sc.id AND vg.vault=v.id) AS granted
+   FROM vaults v JOIN sectors sc ON sc.id=$4`+match, "id", id)
+	default:
+		fail(w, 400, "Escopo inválido.")
+	}
+}
+
+func (s service) permissionPage(w http.ResponseWriter, r *http.Request, p pageRequest) {
+	scope, id, vault := r.URL.Query().Get("scope"), r.URL.Query().Get("id"), r.URL.Query().Get("vault")
+	if !slug.MatchString(id) || (vault != "" && !slug.MatchString(vault)) {
+		fail(w, 400, "Identificador inválido.")
+		return
+	}
+	const match = ` WHERE ($5='' OR x.vault=$5) AND strpos(lower(concat_ws(' ',x.vault,x.name,x.kind)),lower($1))>0`
+	switch scope {
+	case "member":
 		s.queryPage(w, r, p, `SELECT x.vault,x.name,x.published,
-    EXISTS (SELECT 1 FROM grants g WHERE g.member=m.id AND g.vault=x.vault AND g.name=x.name) AS granted,
-    EXISTS (SELECT 1 FROM sector_grants sg WHERE sg.sector IN (`+memberSectorIDs+`) AND sg.vault=x.vault AND sg.name=x.name) AS inherited
-    FROM secrets x JOIN members m ON m.id=$4`+match, "vault,name", id)
-	} else if scope == "sector" {
+   EXISTS (SELECT 1 FROM grants g WHERE g.member=m.id AND g.vault=x.vault AND g.name=x.name) AS granted,
+   (`+inheritedVaultAccess("x.vault")+` OR EXISTS (SELECT 1 FROM sector_grants sg WHERE sg.sector IN (`+memberSectorIDs+`) AND sg.vault=x.vault AND sg.name=x.name)) AS inherited,
+   (`+directVaultAccess("x.vault")+` OR `+inheritedVaultAccess("x.vault")+`) AS via_vault
+   FROM secrets x JOIN members m ON m.id=$4`+match, "vault,name", id, vault)
+	case "sector":
 		s.queryPage(w, r, p, `SELECT x.vault,x.name,x.published,
-    EXISTS (SELECT 1 FROM sector_grants sg WHERE sg.sector=sc.id AND sg.vault=x.vault AND sg.name=x.name) AS granted
-    FROM secrets x JOIN sectors sc ON sc.id=$4`+match, "vault,name", id)
-	} else {
+   EXISTS (SELECT 1 FROM sector_grants sg WHERE sg.sector=sc.id AND sg.vault=x.vault AND sg.name=x.name) AS granted,
+   EXISTS (SELECT 1 FROM vault_sector_grants vg WHERE vg.sector=sc.id AND vg.vault=x.vault) AS via_vault
+   FROM secrets x JOIN sectors sc ON sc.id=$4`+match, "vault,name", id, vault)
+	default:
 		fail(w, 400, "Escopo inválido.")
 	}
 }
@@ -131,6 +163,12 @@ const visibleCredentials = `SELECT x.vault,x.name,x.kind,x.field_names FROM (
  SELECT vault,name FROM grants WHERE member=m.id
  UNION
  SELECT vault,name FROM sector_grants WHERE sector IN (` + memberSectorIDs + `)
+ UNION
+ SELECT x.vault,x.name FROM secrets x JOIN (
+  SELECT vault FROM vault_member_grants WHERE member=m.id
+  UNION
+  SELECT vault FROM vault_sector_grants WHERE sector IN (` + memberSectorIDs + `)
+ ) whole USING(vault) WHERE x.published
  ) visible JOIN secrets x USING(vault,name) WHERE x.published`
 
 func (s service) catalog(w http.ResponseWriter, r *http.Request) {

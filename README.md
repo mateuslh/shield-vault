@@ -228,3 +228,14 @@ O painel pede 20 itens por página. As consultas de catálogo aceitam `q`, `offs
 ### Publicar várias credenciais
 
 Abra um cofre para marcar os rascunhos e usar **Publicar selecionados**. A seleção permanece quando você troca de página. Use **Publicar todos os rascunhos** para publicar de uma vez todos os rascunhos daquele cofre, inclusive os de outras páginas. Confirme a operação para liberar novas consultas pelos colaboradores que já têm acesso à credencial.
+
+### Liberar um cofre inteiro
+
+Em **Colaboradores → Permissões**, marque **Cofre inteiro** ao lado do cofre que deseja liberar. Para compartilhar com um setor, use **Setores → Credenciais do setor**. A regra cobre as credenciais publicadas e as que forem publicadas no futuro. Expanda um cofre para ajustar o acesso a credenciais específicas, com busca e paginação dentro do cofre. Desmarcar o cofre remove essa regra. Permissões avulsas e acessos herdados continuam valendo.
+
+| Método | Rota sob `/v1/admin` |
+| --- | --- |
+| PUT, DELETE | `/member-vault-grants/{member}/{vault}` |
+| PUT, DELETE | `/sector-vault-grants/{sector}/{vault}` |
+| GET | `/browse/permission-vaults?scope=member&id={member}` |
+| GET | `/browse/permissions?scope=member&id={member}&vault={vault}` |

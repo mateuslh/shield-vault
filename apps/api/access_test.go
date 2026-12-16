@@ -204,6 +204,37 @@ func TestSectorAccessAndPermanentTokens(t *testing.T) {
 	request(http.MethodGet, "/v1/vaults/batch/secrets/b", ana, "", 200)
 	request(http.MethodGet, "/v1/vaults/work/secrets/draft", ana, "", 404)
 
+	put("vaults/whole", `{}`)
+	put("secrets/whole/one", `{"kind":"login","fields":{"user":"fixture"}}`)
+	request(http.MethodPatch, "/v1/admin/secrets/whole/one", admin, `{"published":true}`, 204)
+	const whole = "/v1/vaults/whole/secrets/"
+	request(http.MethodGet, whole+"one", ana, "", 404)
+	request(http.MethodPut, "/v1/admin/member-vault-grants/ana/whole", leo, "", 403)
+	put("member-vault-grants/ana/whole", "")
+	request(http.MethodGet, whole+"one?field=user", ana, "", 200)
+	request(http.MethodGet, whole+"one/fields", ana, "", 200)
+	request(http.MethodGet, whole+"one", leo, "", 404)
+	put("secrets/whole/future", `{"kind":"login","value":"fixture"}`)
+	request(http.MethodGet, whole+"future", ana, "", 404)
+	request(http.MethodPatch, "/v1/admin/secrets/whole/future", admin, `{"published":true}`, 204)
+	request(http.MethodGet, whole+"future", ana, "", 200)
+	put("grants/ana/whole/one", "")
+	data = request(http.MethodGet, "/v1/catalog?vault=whole", ana, "", 200)
+	var wholePage pageResult
+	if err := json.Unmarshal(data, &wholePage); err != nil || len(wholePage.Items) != 2 {
+		t.Fatalf("expected two deduplicated whole-vault entries: %s (%v)", data, err)
+	}
+	request(http.MethodGet, "/v1/admin/browse/permission-vaults?scope=member&id=ana&q=whole", admin, "", 200)
+	request(http.MethodGet, "/v1/admin/browse/permissions?scope=member&id=ana&vault=whole", admin, "", 200)
+	request(http.MethodDelete, "/v1/admin/member-vault-grants/ana/whole", admin, "", 204)
+	request(http.MethodGet, whole+"one", ana, "", 200)
+	request(http.MethodGet, whole+"future", ana, "", 404)
+	put("sector-vault-grants/design/whole", "")
+	request(http.MethodGet, whole+"future", ana, "", 200)
+	request(http.MethodGet, whole+"future", leo, "", 404)
+	request(http.MethodDelete, "/v1/admin/sector-vault-grants/design/whole", admin, "", 204)
+	request(http.MethodGet, whole+"future", ana, "", 404)
+
 	login := httptest.NewRequest(http.MethodPost, "/v1/session", nil)
 	login.Header.Set("Authorization", "Bearer "+admin)
 	login.Header.Set("X-Vault-Session", "1")

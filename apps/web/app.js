@@ -229,9 +229,9 @@ function layout(id, ...content) {
   screen.replaceChildren(...content);
 }
 
-function pageList(path, title, placeholder, renderItem, empty = 'Nenhum resultado.', style = 'inventory') {
+function pageList(path, title, placeholder, renderItem, empty = 'Nenhum resultado.', style = 'inventory', state = {}) {
   const limit = 20;
-  let offset = 0;
+  let offset = state.offset || 0;
   let version = 0;
   let timer;
   const root = el('section', undefined, 'page-list');
@@ -239,6 +239,7 @@ function pageList(path, title, placeholder, renderItem, empty = 'Nenhum resultad
   const search = el('input', undefined, 'search');
   search.type = 'search';
   search.placeholder = placeholder;
+  search.value = state.query || '';
   search.setAttribute('aria-label', placeholder);
   toolbar.append(el('h2', title), search);
   const list = el('div', undefined, style);
@@ -256,6 +257,8 @@ function pageList(path, title, placeholder, renderItem, empty = 'Nenhum resultad
 
   async function refresh() {
     const current = ++version;
+    state.offset = offset;
+    state.query = search.value;
     const query = new URLSearchParams({ q: search.value.trim(), offset, limit });
     list.setAttribute('aria-busy', 'true');
     previous.disabled = next.disabled = true;
@@ -279,7 +282,8 @@ function pageList(path, title, placeholder, renderItem, empty = 'Nenhum resultad
     }
   }
   search.oninput = () => {
-    offset = 0;
+    state.offset = offset = 0;
+    state.query = search.value;
     version++;
     clearTimeout(timer);
     timer = setTimeout(refresh, 220);
@@ -583,7 +587,8 @@ function members() {
       button('Excluir', () => remove('members/' + member.id, 'Excluir o colaborador, seu token e suas permissões?', list.refresh), 'quiet danger')
     ], [
       [member.sectors.length ? countLabel(member.sectors.length, 'setor', 'setores') : 'Sem setor'],
-      [countLabel(member.direct_count, 'permissão individual', 'permissões individuais')]
+      [countLabel(member.direct_count, 'credencial avulsa', 'credenciais avulsas')],
+      ...(member.vault_count ? [[countLabel(member.vault_count, 'cofre inteiro', 'cofres inteiros'), true]] : [])
     ]);
   }, 'Cadastre um colaborador para distribuir acessos individuais.');
   layout('members', header('Colaboradores', 'Gerencie os setores, os tokens e as permissões individuais.',
@@ -633,7 +638,8 @@ function sectors() {
       button('Credenciais do setor', () => permissions(sector, 'sector'), 'primary'),
       button('Editar', () => editSector(sector, list.refresh)),
       button('Excluir', () => remove('sectors/' + sector.id, 'Excluir o setor e remover seus acessos herdados?', list.refresh), 'quiet danger')
-    ], [[countLabel(sector.member_count, 'colaborador', 'colaboradores')], [countLabel(sector.credential_count, 'credencial', 'credenciais')]]),
+    ], [[countLabel(sector.member_count, 'colaborador', 'colaboradores')], [countLabel(sector.credential_count, 'credencial avulsa', 'credenciais avulsas')],
+      ...(sector.vault_count ? [[countLabel(sector.vault_count, 'cofre inteiro', 'cofres inteiros'), true]] : [])]),
     'Crie um setor para compartilhar um conjunto de credenciais.');
   layout('sectors', header('Setores', 'Escolha as credenciais que as pessoas de cada setor podem consultar.',
     button('Novo setor', () => editSector(null, list.refresh), 'primary')), list.root);
@@ -646,26 +652,105 @@ function editSector(sector, refresh) {
   ], 'Salvar setor', data => save('sectors/' + (sector?.id || data.id), { label: data.label }, refresh, !sector)));
 }
 
+function grantCheckbox(label, accessibleLabel, granted, inherited, change) {
+  const control = el('label', undefined, 'grant-checkbox');
+  const input = el('input');
+  input.type = 'checkbox';
+  input.setAttribute('aria-label', accessibleLabel);
+  input.checked = granted;
+  input.indeterminate = !granted && inherited;
+  input.onchange = async () => {
+    input.disabled = true;
+    try {
+      await change(input.checked);
+    } catch (error) {
+      input.checked = granted;
+      input.indeterminate = !granted && inherited;
+      const status = control.closest('.permissions-tree')?.querySelector('[data-grant-status]');
+      if (status) status.textContent = error.message;
+    } finally {
+      input.disabled = false;
+    }
+  };
+  control.append(input, el('span', label));
+  return control;
+}
+
 function permissions(entity, scope) {
-  const base = scope === 'member' ? 'grants/' : 'sector-grants/';
-  const list = pageList(`admin/browse/permissions?scope=${scope}&id=${entity.id}`, 'Credenciais', 'Buscar credenciais', entry => {
-    const toggle = button(entry.granted ? 'Revogar' : 'Conceder', async () => {
-      await api('admin/' + base + entity.id + '/' + entry.vault + '/' + entry.name, entry.granted ? 'DELETE' : 'PUT');
-      await list.refresh();
-      feedback.textContent =
-        entry.granted && entry.inherited ? 'Acesso individual revogado. O acesso pelo setor continua.' : entry.granted ? 'Acesso revogado.' : 'Acesso concedido.';
-    });
-    return row(entry.name, entry.vault, [toggle], [
-      [entry.published ? 'Publicada' : 'Rascunho', entry.published],
-      ...(entry.inherited ? [['Herdada dos setores', true]] : [])
-    ]);
-  }, 'Cadastre uma credencial em um cofre para conceder acesso.');
-  const content = el('div', undefined, 'stack');
+  const isMember = scope === 'member';
+  const wholeBase = (isMember ? 'member-vault-grants/' : 'sector-vault-grants/') + entity.id + '/';
+  const itemBase = (isMember ? 'grants/' : 'sector-grants/') + entity.id + '/';
+  const query = 'scope=' + scope + '&id=' + encodeURIComponent(entity.id);
+  const expanded = new Set();
+  const childPages = new Map();
+  const content = el('div', undefined, 'stack permissions-tree');
   const feedback = el('p', undefined, 'list-status');
   feedback.dataset.grantStatus = '';
   feedback.setAttribute('role', 'status');
-  if (scope === 'member') content.append(el('p', 'As permissões individuais somam-se aos acessos de todos os setores da pessoa.'));
-  content.append(list.root, feedback);
+
+  async function saveGrant(path, enabled, success) {
+    await api('admin/' + path, enabled ? 'PUT' : 'DELETE');
+    await vaultList.refresh();
+    feedback.textContent = success;
+  }
+
+  function credentialList(vault) {
+    if (!childPages.has(vault.id)) childPages.set(vault.id, {});
+    return pageList('admin/browse/permissions?' + query + '&vault=' + encodeURIComponent(vault.id), 'Credenciais do cofre', 'Buscar em ' + vault.id, entry => {
+      const toggle = grantCheckbox('Acesso direto', 'Acesso direto a ' + entry.name, entry.granted, entry.inherited || entry.via_vault, enabled =>
+        saveGrant(itemBase + vault.id + '/' + entry.name, enabled, enabled ? 'Acesso direto concedido a ' + entry.name + '.' : 'Acesso direto removido de ' + entry.name + '.'));
+      return row(entry.name, '', [toggle], [
+        [entry.published ? 'Publicada' : 'Rascunho', entry.published],
+        ...(entry.via_vault ? [['Cofre inteiro', true]] : []),
+        ...(entry.inherited ? [['Herdada do setor', true]] : [])
+      ], 'row resource permission-credential');
+    }, 'Nenhuma credencial neste cofre.', 'inventory', childPages.get(vault.id)).root;
+  }
+
+  const vaultList = pageList('admin/browse/permission-vaults?' + query, 'Cofres', 'Buscar cofres', vault => {
+    const group = el('section', undefined, 'permission-vault');
+    const header = el('div', undefined, 'permission-vault-head');
+    const child = el('div', undefined, 'permission-vault-items');
+    child.id = 'permissions-vault-' + vault.id;
+    const details = el('div', undefined, 'permission-vault-label');
+    const counts = el('div', undefined, 'permission-badges');
+    counts.append(el('span', countLabel(vault.credential_count, 'credencial', 'credenciais'), 'badge'));
+    if (vault.selected_count) counts.append(el('span', countLabel(vault.selected_count, 'acesso direto', 'acessos diretos'), 'badge'));
+    if (vault.inherited) counts.append(el('span', 'Cofre herdado do setor', 'badge live'));
+    const disclosure = button('', () => {
+      if (expanded.has(vault.id)) expanded.delete(vault.id);
+      else expanded.add(vault.id);
+      renderExpanded();
+    }, 'permission-disclosure quiet');
+    disclosure.setAttribute('aria-controls', child.id);
+    disclosure.setAttribute('aria-label', 'Credenciais de ' + vault.id);
+    const arrow = el('span', '›', 'permission-chevron');
+    arrow.setAttribute('aria-hidden', 'true');
+    disclosure.append(arrow, el('strong', vault.id));
+    details.append(disclosure, counts);
+    const toggle = grantCheckbox('Cofre inteiro', 'Cofre inteiro ' + vault.id, vault.granted, vault.inherited || vault.selected_count > 0, enabled =>
+      saveGrant(wholeBase + vault.id, enabled, enabled
+        ? 'Cofre inteiro liberado em ' + vault.id + '.'
+        : 'Acesso ao cofre inteiro removido de ' + vault.id + '.'));
+    header.append(details, toggle);
+    group.append(header, child);
+    function renderExpanded() {
+      const open = expanded.has(vault.id);
+      disclosure.setAttribute('aria-expanded', String(open));
+      child.hidden = !open;
+      if (open && !child.firstChild) child.append(credentialList(vault));
+    }
+    renderExpanded();
+    return group;
+  }, 'Crie um cofre para gerenciar o acesso.');
+
+  content.append(
+    el('p', 'Marque Cofre inteiro para liberar todas as credenciais publicadas agora e as publicadas no futuro. Expanda um cofre para conceder acesso a credenciais específicas.'),
+    el('p', isMember
+      ? 'A caixa parcial indica acesso por credenciais avulsas ou por um setor. Remover o acesso direto mantém as permissões herdadas.'
+      : 'A caixa parcial indica acesso a credenciais avulsas. Remover o acesso ao cofre mantém as permissões avulsas.'),
+    vaultList.root, feedback
+  );
   open('Permissões de ' + entity.label, content);
 }
 
