@@ -1,0 +1,134 @@
+# Shield Vault
+
+Gerenciador de credenciais para skills. A API Go e o painel web são compilados no mesmo binário. O PostgreSQL armazena cofres, credenciais, colaboradores, tokens e permissões.
+
+## Executar localmente
+
+Requisitos: Go 1.26.5 ou superior, OpenSSL e Docker Compose. Também é possível usar um PostgreSQL existente apontando a variável `DATABASE_URL` para ele.
+
+Gere a configuração uma vez na raiz do projeto. Guarde a chave e o token administrativo em local seguro.
+
+```bash
+(
+  umask 077
+  set -C
+  db_password=$(openssl rand -hex 24)
+  {
+    printf 'POSTGRES_PASSWORD=%s\n' "$db_password"
+    printf 'DATABASE_URL=postgres://shield:%s@127.0.0.1:55432/shield?sslmode=disable\n' "$db_password"
+    printf 'VAULT_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+    printf 'ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)"
+  } > .env
+)
+docker compose up -d --wait
+set -a
+. ./.env
+set +a
+go run ./apps/api
+```
+
+Abra http://127.0.0.1:8080 e entre com o valor de `ADMIN_TOKEN`. O servidor cria as tabelas na inicialização. Para compilar, execute `go build -o bin/shield-vault ./apps/api`.
+
+## Compartilhar uma credencial com uma skill
+
+1. Crie um cofre e cadastre uma credencial. Senhas, chaves de API e outros valores usam a mesma estrutura. O tipo funciona como etiqueta no painel.
+2. Publique a credencial. Cada credencial nova começa como rascunho.
+3. Cadastre o colaborador e conceda acesso às credenciais específicas na tela **Permissões**.
+4. Emita o token com prazo de validade, copie-o na hora e entregue-o pelo canal seguro da empresa.
+5. Configure a skill com o endereço do serviço, os identificadores de cofre e credencial e o token do colaborador. Injete o token em tempo de execução pelo ambiente da skill. Mantenha o código compartilhado livre de tokens.
+
+```bash
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer ${SHIELD_USER_TOKEN}" \
+  "${SHIELD_URL}/v1/vaults/financeiro/secrets/api-pagamentos"
+```
+
+O GET retorna `{"value":"<segredo>"}`. Um token ausente, vencido ou revogado recebe `401`. Uma credencial inexistente, despublicada ou fora das permissões recebe `404`. `GET /v1/secrets` lista somente os metadados publicados e liberados para o colaborador.
+
+Cada colaborador tem um token vigente por vez. A emissão de outro substitui o anterior e preserva as permissões do usuário. Revogar um token, revogar uma permissão ou despublicar uma credencial afeta as próximas consultas ao banco. Editar o valor mantém o estado de publicação e os acessos atuais. A exclusão de uma credencial elimina suas permissões.
+
+## API administrativa
+
+Todas as rotas abaixo começam com `/v1/admin` e exigem o token administrativo. Identificadores usam letras minúsculas, dígitos, hífen e sublinhado, com até 64 caracteres.
+
+| Método | Caminho | Corpo JSON |
+| --- | --- | --- |
+| GET | `/state` | |
+| PUT | `/vaults/{vault}` | `{"description":"Integrações"}` |
+| DELETE | `/vaults/{vault}` | |
+| PUT | `/secrets/{vault}/{name}` | `{"kind":"api-key","value":"..."}` |
+| PATCH | `/secrets/{vault}/{name}` | `{"published":true}` |
+| DELETE | `/secrets/{vault}/{name}` | |
+| PUT | `/members/{member}` | `{"label":"Ana"}` |
+| DELETE | `/members/{member}` | |
+| POST | `/members/{member}/token` | `{"hours":168}` |
+| DELETE | `/members/{member}/token` | |
+| PUT, DELETE | `/grants/{member}/{vault}/{name}` | |
+
+## Operação
+
+O GET de segredo usa uma consulta parametrizada com chaves indexadas e descriptografa somente o valor autorizado. O pool aceita até 12 conexões ao PostgreSQL. O processo Go serve os arquivos estáticos diretamente e usa AES-256-GCM para os valores armazenados. O banco guarda somente o hash SHA-256 dos tokens aleatórios de colaboradores. O token administrativo gerencia metadados e permissões e é recusado pelo endpoint de leitura.
+
+Para acesso pela empresa, sirva a aplicação atrás de um proxy HTTPS que preserve o cabeçalho Authorization e omita tokens e valores dos logs. Configure a conexão com um PostgreSQL remoto para verificar o TLS. Guarde `VAULT_KEY` separadamente do banco. Restaurar os dados criptografados requer a chave original. O painel mantém o token em memória até sair ou recarregar a página.
+
+A interface de gerenciamento pode atribuir permissões a colaboradores. Proteja o token administrativo como uma credencial privilegiada. Esta versão usa uma chave de dados configurada externamente e um token administrativo único. Auditoria persistente, SSO e rotação da chave de dados ainda não estão implementados.
+
+Referência de segurança para privilégios mínimos e armazenamento de segredos. [OWASP Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)
+
+## CLI para Windows
+
+Use `bin/shield-windows-amd64.exe` em Windows x64 ou `bin/shield-windows-arm64.exe` em Windows ARM64. Renomeie o executável escolhido para `shield.exe`. Para compilar a partir do código-fonte em PowerShell:
+
+```powershell
+$env:GOOS = 'windows'
+$env:GOARCH = 'amd64' # Use 'arm64' em Windows ARM64.
+$env:CGO_ENABLED = '0'
+go build -trimpath -o bin/shield.exe ./apps/cli
+```
+
+Injete `SHIELD_USER_TOKEN` pelo ambiente do processo. Use o endereço HTTPS da empresa em `SHIELD_URL`. HTTP funciona apenas em loopback para desenvolvimento.
+
+```powershell
+$env:SHIELD_URL = 'https://vault.empresa.example'
+.\shield.exe whoami
+.\shield.exe list
+.\shield.exe get financeiro api-pagamentos
+.\shield.exe get --raw financeiro api-pagamentos
+```
+
+`get` retorna JSON por padrão. `--raw` envia somente o valor a stdout, preservando quebras de linha do próprio segredo. Use JSON para transportar valores multilinha por pipelines PowerShell que tratam saída nativa como texto linha a linha. Falhas retornam código de saída 1 e uma mensagem em stderr. A CLI lê o token do ambiente e recusa redirecionamentos.
+
+As telas de criação enviam `If-None-Match: *` nos cadastros de cofres, credenciais e colaboradores. A API retorna `412` se o identificador já existir.
+
+### Injetar ou atualizar variáveis de ambiente
+
+Para uma skill, prefira buscar o segredo ao iniciar o processo:
+
+```powershell
+.\shield.exe exec PAYMENT_API_KEY financeiro api-pagamentos -- .\minha-skill.exe
+```
+
+O valor do Vault substitui qualquer valor anterior de `PAYMENT_API_KEY` no ambiente do programa e é herdado pelos subprocessos. A CLI inicia o executável diretamente, encaminha a entrada e a saída e preserva o código de saída do programa. Se a consulta falhar, o programa não é iniciado.
+
+Para configurar o perfil do usuário Windows e disponibilizar o valor em novas sessões:
+
+```powershell
+.\shield.exe env set PAYMENT_API_KEY financeiro api-pagamentos
+```
+
+O comando cria ou sobrescreve a variável após uma consulta bem-sucedida. Reabra o terminal para carregar a atualização. O valor persistido fica legível no perfil do usuário. Revogar acesso no Vault impede novas consultas e não apaga cópias já gravadas. Para remover a variável persistida, use `[Environment]::SetEnvironmentVariable('PAYMENT_API_KEY', $null, 'User')`.
+
+Para atualizar somente o terminal PowerShell 7 já aberto:
+
+```powershell
+$result = .\shield.exe get financeiro api-pagamentos
+if ($LASTEXITCODE -eq 0) {
+    $env:PAYMENT_API_KEY = ($result | ConvertFrom-Json -ErrorAction Stop).value
+}
+```
+
+## Deploy
+
+O workflow [Build Shield Vault](.github/workflows/build.yml) testa o projeto e publica binários para a API Linux e a CLI Windows com hashes SHA-256. O deploy da API na juridiques-vm usa a unidade [shield-vault.service](deploy/shield-vault.service). A configuração e a chave de criptografia ficam em `/etc/shield-vault/service.env`, legível por root.
+
+Em produção, o painel estático da Vercel usa [rewrites](apps/web/vercel.json) para encaminhar `/v1/*` pela origem HTTPS `recording-api.mateuslh.com`. A API escuta no loopback da VM e usa o banco dedicado `shield_vault` na instância PostgreSQL existente. O GitHub Actions gera os builds sem receber os segredos da VM.

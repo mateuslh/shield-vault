@@ -1,0 +1,228 @@
+package main
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"shield-vault/apps/web"
+)
+
+//go:embed schema.sql
+var schema string
+
+type service struct {
+	db     *pgxpool.Pool
+	cipher cipher.AEAD
+	admin  [32]byte
+}
+
+var slug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+func main() {
+	key, err := base64.RawURLEncoding.DecodeString(os.Getenv("VAULT_KEY"))
+	admin, dsn := os.Getenv("ADMIN_TOKEN"), os.Getenv("DATABASE_URL")
+	if err != nil || len(key) != 32 || len(admin) < 32 || len(admin) > 512 || dsn == "" {
+		log.Fatal("configure DATABASE_URL, VAULT_KEY (32 bytes em base64url) e ADMIN_TOKEN (32 a 512 caracteres)")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		log.Fatal(err)
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		log.Fatal("DATABASE_URL inválida")
+	}
+	config.MaxConns = 12
+	db, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		log.Fatal("falha ao configurar PostgreSQL")
+	}
+	defer db.Close()
+	if _, err := db.Exec(ctx, schema); err != nil {
+		log.Fatal("falha ao inicializar o PostgreSQL")
+	}
+	cancel()
+	addr := os.Getenv("LISTEN_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	s := service{db, aead, sha256.Sum256([]byte(admin))}
+	server := &http.Server{Addr: addr, Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 16 << 10}
+	log.Printf("Shield Vault em %s", addr)
+	log.Fatal(server.ListenAndServe())
+}
+
+func (s service) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /", http.FileServerFS(web.Files))
+	mux.HandleFunc("GET /v1/me", s.me)
+	mux.HandleFunc("GET /v1/secrets", s.list)
+	mux.HandleFunc("GET /v1/vaults/{vault}/secrets/{name}", s.read)
+	s.registerAdmin(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+func (s service) auth(r *http.Request) ([]byte, bool) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" || len(token) > 512 {
+		return nil, false
+	}
+	digest := sha256.Sum256([]byte(token))
+	return digest[:], subtle.ConstantTimeCompare(digest[:], s.admin[:]) == 1
+}
+func (s service) collaborator(w http.ResponseWriter, r *http.Request) []byte {
+	digest, admin := s.auth(r)
+	if digest == nil || admin {
+		fail(w, 401, "Informe um token de colaborador.")
+		return nil
+	}
+	return digest
+}
+func (s service) me(w http.ResponseWriter, r *http.Request) {
+	digest, admin := s.auth(r)
+	if admin {
+		reply(w, 200, map[string]string{"role": "admin", "label": "Administrador"})
+		return
+	}
+	var label string
+	err := s.db.QueryRow(r.Context(), `SELECT m.label FROM tokens t JOIN members m ON m.id=t.member
+ WHERE t.digest=$1 AND t.expires>now()`, digest).Scan(&label)
+	if tokenError(w, err) {
+		return
+	}
+	reply(w, 200, map[string]string{"role": "member", "label": label})
+}
+
+const activeToken = ` WHERE t.digest=$1 AND t.expires>now()`
+
+func (s service) read(w http.ResponseWriter, r *http.Request) {
+	digest := s.collaborator(w, r)
+	if digest == nil {
+		return
+	}
+	vault, name := r.PathValue("vault"), r.PathValue("name")
+	if !slug.MatchString(vault) || !slug.MatchString(name) {
+		fail(w, 404, "Credencial indisponível.")
+		return
+	}
+	var payload []byte
+	err := s.db.QueryRow(r.Context(), `SELECT x.payload FROM tokens t
+ LEFT JOIN grants g ON g.member=t.member AND g.vault=$2 AND g.name=$3
+ LEFT JOIN secrets x ON x.vault=g.vault AND x.name=g.name AND x.published`+activeToken, digest, vault, name).Scan(&payload)
+	if tokenError(w, err) {
+		return
+	}
+	if payload == nil {
+		fail(w, 404, "Credencial indisponível.")
+		return
+	}
+	value, err := s.cipher.Open(nil, nil, payload, []byte(vault+"/"+name))
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	reply(w, 200, struct {
+		Value string `json:"value"`
+	}{string(value)})
+}
+
+type secret struct {
+	Vault     string `json:"vault"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Published bool   `json:"published"`
+}
+
+func (s service) list(w http.ResponseWriter, r *http.Request) {
+	digest := s.collaborator(w, r)
+	if digest == nil {
+		return
+	}
+	rows, err := s.db.Query(r.Context(), `SELECT a.vault,a.name,a.kind FROM tokens t
+ LEFT JOIN LATERAL (SELECT x.vault,x.name,x.kind FROM grants g JOIN secrets x USING(vault,name)
+ WHERE g.member=t.member AND x.published) a ON true`+activeToken+` ORDER BY a.vault,a.name`, digest)
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	defer rows.Close()
+	result := []secret{}
+	valid := false
+	for rows.Next() {
+		valid = true
+		var vault, name, kind *string
+		if err := rows.Scan(&vault, &name, &kind); err != nil {
+			storageError(w, err)
+			return
+		}
+		if vault != nil {
+			result = append(result, secret{*vault, *name, *kind, true})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		storageError(w, err)
+		return
+	}
+	if !valid {
+		tokenError(w, pgx.ErrNoRows)
+		return
+	}
+	reply(w, 200, result)
+}
+
+func reply(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+func fail(w http.ResponseWriter, status int, message string) {
+	reply(w, status, map[string]string{"error": message})
+}
+func decode(w http.ResponseWriter, r *http.Request, target any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(target) != nil || dec.Decode(new(any)) != io.EOF {
+		fail(w, 400, "Corpo JSON inválido ou muito grande.")
+		return false
+	}
+	return true
+}
+func tokenError(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, 401, "Token inválido ou expirado.")
+		return true
+	}
+	if err != nil {
+		storageError(w, err)
+		return true
+	}
+	return false
+}

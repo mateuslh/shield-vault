@@ -1,0 +1,377 @@
+const screen = document.querySelector('#screen');
+const nav = document.querySelector('#nav');
+const identity = document.querySelector('#identity');
+const dialog = document.querySelector('#dialog');
+const dialogContent = document.querySelector('#dialog-content');
+const notice = document.querySelector('#notice');
+const locationLabel = document.querySelector('#location');
+const accessLabel = document.querySelector('#access');
+let token = '';
+let profile;
+let tab = 'vaults';
+let session = 0;
+let renderVersion = 0;
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function message(text = '') {
+  notice.textContent = text;
+  notice.hidden = !text;
+}
+
+function button(text, action, style) {
+  const node = el('button', text, style);
+  node.type = 'button';
+  node.onclick = async () => {
+    const current = session;
+    node.disabled = true;
+    message();
+    try { await action(); }
+    catch (error) { if (current === session) message(error.message); }
+    finally { node.disabled = false; }
+  };
+  return node;
+}
+
+async function api(path, method = 'GET', body, headers = {}) {
+  const current = session;
+  const response = await fetch('/v1/' + path, {
+    method,
+    headers: { ...headers, Authorization: 'Bearer ' + token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const data = response.status === 204 ? undefined : await response.json();
+  if (current !== session) throw new Error('Sessão encerrada.');
+  if (!response.ok) throw new Error(data?.error || 'Não foi possível concluir a operação.');
+  return data;
+}
+
+function header(title, description, action) {
+  const root = el('header', undefined, 'hero');
+  const text = el('div');
+  text.append(el('h1', title), el('p', description));
+  root.append(text);
+  if (action) root.append(action);
+  return root;
+}
+
+function row(title, description, actions, tags = [], className = 'row') {
+  const root = el('article', undefined, className);
+  const text = el('div');
+  text.append(el('h2', title));
+  if (description) text.append(el('p', description));
+  for (const [label, live] of tags) text.append(el('span', label, live ? 'badge live' : 'badge'));
+  const controls = el('div', undefined, 'actions');
+  controls.append(...actions);
+  root.append(text, controls);
+  return root;
+}
+
+function open(title, content) {
+  document.querySelector('#dialog-title').textContent = title;
+  dialogContent.replaceChildren(content);
+  if (!dialog.open) dialog.showModal();
+}
+document.querySelector('#close').onclick = () => dialog.close();
+dialog.addEventListener('close', () => { if (!dialog.open) dialogContent.replaceChildren(); });
+
+function form(fields, label, save) {
+  const root = el('form');
+  for (const field of fields) {
+    const [name, caption, type = 'text', value = ''] = field;
+    const label = el('label', caption);
+    const input = el(type === 'textarea' ? 'textarea' : 'input');
+    input.name = name;
+    if (type !== 'textarea') input.type = type;
+    input.value = value;
+    input.required = name !== 'description';
+    if (name === 'id' || name === 'kind') input.pattern = '[a-z0-9][a-z0-9_\\-]{0,63}';
+    if (name === 'hours') { input.min = 1; input.max = 2160; }
+    if (type === 'password') input.autocomplete = 'off';
+    label.append(input);
+    root.append(label);
+  }
+  const error = el('p');
+  error.setAttribute('role', 'alert');
+  const submit = el('button', label, 'primary');
+  root.append(error, submit);
+  root.onsubmit = async event => {
+    event.preventDefault();
+    const current = session;
+    submit.disabled = true;
+    error.textContent = '';
+    try { await save(Object.fromEntries(new FormData(root))); }
+    catch (failure) { if (current === session) error.textContent = failure.message; }
+    finally { submit.disabled = false; }
+  };
+  return root;
+}
+
+function signIn() {
+  session++;
+  document.body.dataset.mode = 'login';
+  token = '';
+  profile = undefined;
+  tab = 'vaults';
+  if (dialog.open) dialog.close();
+  nav.replaceChildren();
+  identity.replaceChildren();
+  message();
+  const box = el('div', undefined, 'login');
+  box.append(header('Entrar no Shield Vault', 'Use seu token para acessar os cofres da empresa.'));
+  const login = form([['token', 'Token de acesso', 'password']], 'Entrar', async fields => {
+    token = fields.token.trim();
+    try { profile = await api('me'); }
+    catch (error) { token = ''; throw error; }
+    tab = profile.role === 'admin' ? 'vaults' : 'secrets';
+    try { await render(); }
+    catch (error) { signIn(); message(error.message); }
+  });
+  login.className = 'card';
+  box.append(login);
+  screen.replaceChildren(box);
+}
+
+function shell(entries) {
+  document.body.dataset.mode = profile.role;
+  const current = entries.find(([id]) => id === tab);
+  locationLabel.textContent = (profile.role === 'admin' ? 'Administração' : 'Área do colaborador') + ' / ' + current[1];
+  accessLabel.textContent = profile.role === 'admin' ? 'Acesso administrativo' : 'Acesso individual';
+  const account = el('div', undefined, 'account');
+  account.append(el('span', Array.from(profile.label)[0]?.toUpperCase() || 'S', 'initial'), el('span', profile.label));
+  identity.replaceChildren(account, button('Sair', signIn, 'quiet'));
+  nav.replaceChildren(...entries.map(([id, label, icon]) => {
+    const link = button('', async () => { tab = id; await render(); }, 'quiet');
+    const glyph = el('span', icon, 'nav-icon');
+    glyph.setAttribute('aria-hidden', 'true');
+    link.append(glyph, document.createTextNode(label));
+    if (tab === id) link.setAttribute('aria-current', 'page');
+    return link;
+  }));
+}
+
+function metrics(entries) {
+  const root = el('div', undefined, 'metrics');
+  for (const [label, count] of entries) {
+    const card = el('div', undefined, 'metric');
+    card.append(el('p', label), el('strong', String(count)));
+    root.append(card);
+  }
+  return root;
+}
+
+function inventory(title, nodes, placeholder, empty, style = 'inventory') {
+  const section = el('section');
+  const toolbar = el('div', undefined, 'section-head');
+  const search = el('input', undefined, 'search');
+  search.type = 'search';
+  search.placeholder = placeholder;
+  search.setAttribute('aria-label', placeholder);
+  toolbar.append(el('h2', title), search);
+  const list = el('div', undefined, style);
+  list.append(...nodes);
+  const feedback = el('p', empty, 'card empty');
+  feedback.setAttribute('role', 'status');
+  feedback.hidden = nodes.length > 0;
+  search.disabled = !nodes.length;
+  search.oninput = () => {
+    const query = search.value.trim().toLocaleLowerCase('pt-BR');
+    for (const node of nodes) node.hidden = !node.dataset.search.includes(query);
+    feedback.textContent = 'Nenhum resultado para a busca.';
+    feedback.hidden = nodes.some(node => !node.hidden);
+  };
+  section.append(toolbar, list, feedback);
+  return section;
+}
+
+function searchable(node, ...values) {
+  node.dataset.search = values.join(' ').toLocaleLowerCase('pt-BR');
+  return node;
+}
+
+function renderIntegration() {
+  const options = el('div', undefined, 'stack');
+  const examples = [
+    ['PowerShell · Processo da skill',
+      'O comando substitui a variável para o programa iniciado e seus subprocessos.',
+      '$env:SHIELD_URL = "' + location.origin + '"\n.\\shield.exe exec PAYMENT_API_KEY financeiro api-pagamentos -- .\\minha-skill.exe'],
+    ['PowerShell · Perfil do Windows',
+      'Grava o valor no perfil do usuário. Reabra o terminal para carregar a atualização.',
+      '.\\shield.exe env set PAYMENT_API_KEY financeiro api-pagamentos']
+  ];
+  for (const [title, description, snippet] of examples) {
+    const card = el('section', undefined, 'card stack');
+    card.append(el('h2', title), el('p', description), el('pre', snippet), button('Copiar comando', () => copy(snippet), 'quiet'));
+    options.append(card);
+  }
+  screen.replaceChildren(header('Integração com skills', 'Configure SHIELD_USER_TOKEN no ambiente e escolha onde disponibilizar o segredo.'), options);
+}
+
+async function render() {
+  const version = ++renderVersion;
+  if (profile.role === 'member') {
+    if (tab === 'integration') {
+      shell([['secrets','Credenciais','▤'],['integration','Integração','›_']]);
+      renderIntegration();
+      return;
+    }
+    const secrets = await api('secrets');
+    if (version !== renderVersion) return;
+    shell([['secrets','Credenciais','▤'],['integration','Integração','›_']]);
+    const cards = secrets.map(entry => {
+      const path = `vaults/${entry.vault}/secrets/${entry.name}`;
+      return searchable(row(entry.name, entry.vault, [
+        button('Revelar', async () => {
+          const data = await api(path);
+          showValue(entry.name, data.value, 'Copiar valor');
+        }, 'primary'),
+        button('Copiar endpoint', () => copy(location.origin + '/v1/' + path), 'quiet')
+      ], [[entry.kind]], 'row resource'), entry.name, entry.vault, entry.kind);
+    });
+    screen.replaceChildren(
+      header('Minhas credenciais', 'Consulte os segredos liberados para o seu token.', button('Integrar uma skill', async () => { tab = 'integration'; await render(); }, 'primary')),
+      metrics([['Credenciais disponíveis', secrets.length], ['Cofres com acesso', new Set(secrets.map(entry => entry.vault)).size]]),
+      inventory('Credenciais publicadas', cards, 'Buscar credenciais', 'Nenhuma credencial foi publicada para você.', 'tiles')
+    );
+    return;
+  }
+
+  const state = await api('admin/state');
+  if (version !== renderVersion) return;
+  shell([['vaults','Cofres','▤'],['members','Colaboradores','◎']]);
+  if (tab === 'vaults') renderVaults(state);
+  else renderMembers(state);
+}
+
+async function copy(value) {
+  await navigator.clipboard.writeText(value);
+  message('Copiado para a área de transferência.');
+}
+
+function showValue(title, value, label, explanation) {
+  const content = el('div', undefined, 'stack');
+  if (explanation) content.append(el('p', explanation));
+  const feedback = el('p');
+  feedback.setAttribute('role', 'status');
+  content.append(el('pre', value), button(label, async () => {
+    await navigator.clipboard.writeText(value);
+    feedback.textContent = 'Copiado.';
+  }, 'primary'), feedback);
+  open(title, content);
+}
+
+async function save(path, method, body, create = false) {
+  await api('admin/' + path, method, body, create ? { 'If-None-Match': '*' } : {});
+  await render();
+  dialog.close();
+}
+
+function remove(path, description) {
+  if (confirm(description)) return save(path, 'DELETE');
+}
+
+function renderVaults(state) {
+  const groups = [];
+  const byVault = Object.groupBy(state.secrets, entry => entry.vault);
+  const editVault = vault => open(vault ? 'Editar cofre' : 'Novo cofre', form([
+    ...(!vault ? [['id', 'Identificador do cofre']] : []),
+    ['description', 'Descrição', 'textarea', vault?.description]
+  ], 'Salvar cofre', data => save('vaults/' + (vault?.id || data.id), 'PUT', { description: data.description }, !vault)));
+  const editSecret = (vault, entry) => open(entry ? 'Atualizar credencial' : 'Nova credencial', form([
+    ...(!entry ? [['id', 'Identificador da credencial']] : []),
+    ['kind', 'Tipo', 'text', entry?.kind || 'senha'],
+    ['value', entry ? 'Novo valor' : 'Valor', 'textarea']
+  ], 'Salvar credencial', data => save(`secrets/${vault}/${entry?.name || data.id}`, 'PUT', { kind: data.kind, value: data.value }, !entry)));
+  for (const vault of state.vaults) {
+    const group = el('section', undefined, 'group');
+    const entries = byVault[vault.id] || [];
+    const title = row(vault.id, vault.description, [
+      button('Nova credencial', () => editSecret(vault.id), 'primary'),
+      button('Editar cofre', () => editVault(vault)),
+      button('Excluir cofre', () => remove('vaults/' + vault.id, 'Excluir este cofre vazio?'), 'quiet danger')
+    ], [[entries.length + ' credenciais']]);
+    title.classList.add('vault-title');
+    group.append(title);
+    for (const entry of entries) {
+      const path = `secrets/${vault.id}/${entry.name}`;
+      const item = row(entry.name, '', [
+        button(entry.published ? 'Despublicar' : 'Publicar', () => save(path, 'PATCH', { published: !entry.published })),
+        button('Editar', () => editSecret(vault.id, entry)),
+        button('Excluir', () => remove(path, 'Excluir a credencial e suas permissões?'), 'quiet danger')
+      ], [[entry.kind], [entry.published ? 'Publicada' : 'Rascunho', entry.published]]);
+      item.classList.add('secret-row');
+      group.append(item);
+    }
+    groups.push(searchable(group, vault.id, vault.description, ...entries.flatMap(entry => [entry.name, entry.kind])));
+  }
+  screen.replaceChildren(
+    header('Cofres', 'Organize e publique as credenciais usadas pelas skills.', button('Novo cofre', () => editVault(), 'primary')),
+    metrics([['Cofres', state.vaults.length], ['Credenciais', state.secrets.length], ['Publicadas', state.secrets.filter(entry => entry.published).length]]),
+    inventory('Seus cofres', groups, 'Buscar cofres ou credenciais', 'Crie um cofre para organizar suas credenciais.')
+  );
+}
+
+function renderMembers(state) {
+  const cards = [];
+  const byMember = Object.groupBy(state.grants, grant => grant.member);
+  const now = new Date();
+  const editMember = member => open(member ? 'Editar colaborador' : 'Novo colaborador', form([
+    ...(!member ? [['id', 'Identificador do colaborador']] : []), ['label', 'Nome', 'text', member?.label]
+  ], 'Salvar colaborador', data => save('members/' + (member?.id || data.id), 'PUT', { label: data.label }, !member)));
+  for (const member of state.members) {
+    const path = 'members/' + member.id;
+    const grants = byMember[member.id] || [];
+    const expiry = member.expires && new Date(member.expires);
+    const tokenStatus = !expiry ? 'Sem token' : expiry > now ? 'Expira em ' + expiry.toLocaleString('pt-BR') : 'Token expirado';
+    cards.push(searchable(row(member.label, member.id + ' · ' + tokenStatus, [
+      button('Permissões', () => permissions(member, state.secrets, grants)),
+      button(member.expires ? 'Substituir token' : 'Emitir token', () => open('Token de ' + member.label, form(
+        [['hours', 'Validade em horas', 'number', '168']], 'Emitir token', async data => {
+          const result = await api('admin/' + path + '/token', 'POST', { hours: Number(data.hours) });
+          showValue('Token de ' + member.label, result.token, 'Copiar token', 'Copie agora e compartilhe em um canal seguro. A emissão revoga o token anterior.');
+          await render();
+        }
+      ))),
+      ...(member.expires ? [button('Revogar token', () => remove(path + '/token', 'Revogar o token deste colaborador?'))] : []),
+      button('Editar', () => editMember(member)),
+      button('Excluir', () => remove(path, 'Excluir o colaborador, o token e suas permissões?'), 'quiet danger')
+    ], [[grants.length + ' permissões'], ...(expiry > now ? [['Token ativo', true]] : [])]), member.label, member.id));
+  }
+  screen.replaceChildren(
+    header('Colaboradores', 'Gerencie tokens e escolha quais credenciais cada pessoa pode consultar.', button('Novo colaborador', () => editMember(), 'primary')),
+    metrics([['Colaboradores', state.members.length], ['Tokens ativos', state.members.filter(member => member.expires && new Date(member.expires) > now).length], ['Permissões concedidas', state.grants.length]]),
+    inventory('Pessoas', cards, 'Buscar colaboradores', 'Cadastre um colaborador para distribuir acessos individuais.')
+  );
+}
+
+function permissions(member, secrets, grants) {
+  const content = el('div', undefined, 'stack');
+  if (!secrets.length) content.append(el('p', 'Cadastre uma credencial para conceder acesso.'));
+  const granted = new Set(grants.map(grant => grant.vault + '/' + grant.name));
+  for (const entry of secrets) {
+    const allowed = granted.has(entry.vault + '/' + entry.name);
+    const path = `grants/${member.id}/${entry.vault}/${entry.name}`;
+    const feedback = el('p');
+    feedback.setAttribute('role', 'status');
+    const toggle = button(allowed ? 'Revogar' : 'Conceder', async () => {
+      const revoke = toggle.getAttribute('aria-pressed') === 'true';
+      try {
+        await api('admin/' + path, revoke ? 'DELETE' : 'PUT');
+        toggle.textContent = revoke ? 'Conceder' : 'Revogar';
+        toggle.setAttribute('aria-pressed', String(!revoke));
+        feedback.textContent = revoke ? 'Acesso revogado.' : 'Acesso concedido.';
+        await render();
+      } catch (error) { feedback.textContent = error.message; }
+    }, 'quiet');
+    toggle.setAttribute('aria-pressed', String(allowed));
+    content.append(row(entry.name, entry.vault, [toggle], [[entry.published ? 'Publicada' : 'Rascunho', entry.published]]), feedback);
+  }
+  open('Permissões de ' + member.label, content);
+}
+
+signIn();

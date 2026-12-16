@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111513">
+<title>Shield Vault</title>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body data-mode="login">
+<aside>
+  <div class="brand">
+    <span class="mark" aria-hidden="true"><span></span></span>
+    <span>Shield<span class="brand-accent"> Vault</span></span>
+  </div>
+  <nav id="nav" aria-label="Navegação"></nav>
+  <footer id="identity"></footer>
+</aside>
+<main>
+  <div class="topbar"><span id="location"></span><span id="access"></span></div>
+  <div class="workspace">
+    <p id="notice" role="status" hidden></p>
+    <section id="screen"></section>
+  </div>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <header><h2 id="dialog-title"></h2><button id="close" class="quiet" aria-label="Fechar">×</button></header>
+  <div id="dialog-content"></div>
+</dialog>
+</body>
+</html>
