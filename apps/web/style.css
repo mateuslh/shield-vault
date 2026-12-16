@@ -16,7 +16,8 @@ aside {
   gap: 36px; padding: 26px 18px 18px; border-right: 1px solid var(--border); background: #151b17;
 }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 7px; font-size: 1.06rem; font-weight: 780; letter-spacing: -.03em; }
-.brand-accent { color: var(--accent); }
+.brand-text { display: grid; gap: 2px; font-size: .91rem; line-height: 1.15; }
+.brand-accent { color: var(--accent); font-family: var(--mono); font-size: .82rem; letter-spacing: .08em; }
 .mark { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid #435d3b; border-radius: 9px; background: #263b25; }
 .mark span { width: 16px; height: 19px; background: var(--accent); clip-path: polygon(50% 0,100% 20%,92% 70%,50% 100%,8% 70%,0 20%,50% 0,50% 22%,22% 32%,28% 60%,50% 76%,72% 60%,78% 32%,50% 22%); }
 nav { display: grid; gap: 5px; }

@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const usage = `Shield Vault CLI
+const usage = `Mateus Hemkemeier Vaults CLI
 
 Uso
   shield get [--raw] <cofre> <credencial>

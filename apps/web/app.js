@@ -123,7 +123,7 @@ function signIn() {
   identity.replaceChildren();
   message();
   const box = el('div', undefined, 'login');
-  box.append(header('Entrar no Shield Vault', 'Use seu token para acessar os cofres da empresa.'));
+  box.append(header('Entrar no Vault', 'Use seu token para acessar os cofres da empresa.'));
   const login = form([['token', 'Token de acesso', 'password']], 'Entrar', async fields => {
     token = fields.token.trim();
     try { profile = await api('me'); }

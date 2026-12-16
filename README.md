@@ -1,4 +1,4 @@
-# Shield Vault
+# Mateus Hemkemeier Vaults
 
 Gerenciador de credenciais para skills. A API Go e o painel web são compilados no mesmo binário. O PostgreSQL armazena cofres, credenciais, colaboradores, tokens e permissões.
 
@@ -129,6 +129,6 @@ if ($LASTEXITCODE -eq 0) {
 
 ## Deploy
 
-O workflow [Build Shield Vault](.github/workflows/build.yml) testa o projeto e publica binários para a API Linux e a CLI Windows com hashes SHA-256. O deploy da API na juridiques-vm usa a unidade [shield-vault.service](deploy/shield-vault.service). A configuração e a chave de criptografia ficam em `/etc/shield-vault/service.env`, legível por root.
+O workflow [Build Mateus Hemkemeier Vaults](.github/workflows/build.yml) testa o projeto e publica binários para a API Linux e a CLI Windows com hashes SHA-256. O deploy da API na juridiques-vm usa a unidade [shield-vault.service](deploy/shield-vault.service). A configuração e a chave de criptografia ficam em `/etc/shield-vault/service.env`, legível por root.
 
 Em produção, o painel estático da Vercel usa [rewrites](apps/web/vercel.json) para encaminhar `/v1/*` pela origem HTTPS `shield-api.mateuslh.com`. O serviço ocupa a porta local 8020 que era usada pela recording-api do Tá Gravando. O alias `recording-api.mateuslh.com` continua com a política anterior do Cloudflare Access. A API escuta no loopback da VM e usa o banco dedicado `shield_vault` na instância PostgreSQL existente. O GitHub Actions gera os builds sem receber os segredos da VM.
