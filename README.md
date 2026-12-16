@@ -2,6 +2,8 @@
 
 Gerenciador de credenciais para skills. A API Go e o painel web são compilados no mesmo binário. O PostgreSQL armazena cofres, credenciais, colaboradores, tokens e permissões.
 
+**Vai usar a CLI?** Abra o [guia rápido do usuário](GUIA-USUARIO.md).
+
 
 ## Usar o Vault em uma skill
 
