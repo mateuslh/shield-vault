@@ -501,7 +501,7 @@ function renderMembers(state) {
   for (const member of state.members) {
     const path = 'members/' + member.id;
     const grants = byMember[member.id] || [];
-    const inherited = bySector[member.sector] || [];
+    const inherited = member.sector ? bySector[member.sector] || [] : [];
     const sectorLabel = sectors.get(member.sector);
     const expiry = member.expires && new Date(member.expires);
     const tokenStatus = !member.has_token ? 'Sem token' : !expiry ? 'Token sem expiração' : expiry > now ? 'Expira em ' + expiry.toLocaleString('pt-BR') : 'Token expirado';
@@ -522,7 +522,7 @@ function renderMembers(state) {
 
 function renderSectors(state) {
   const grants = Object.groupBy(state.sector_grants, grant => grant.sector);
-  const members = Object.groupBy(state.members, member => member.sector);
+  const members = Object.groupBy(state.members.filter(member => member.sector), member => member.sector);
   const edit = sector => open(sector ? 'Editar setor' : 'Novo setor', form([
     ...(!sector ? [['id', 'Identificador do setor', 'text', '', { example: 'engenharia', usage: 'Nome técnico e único do setor. O identificador fica fixo após salvar.' }]] : []),
     ['label', 'Nome', 'text', sector?.label]
