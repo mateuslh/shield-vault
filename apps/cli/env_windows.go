@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -20,6 +19,10 @@ func setUserEnv(name, value string) error {
 		return errors.New("falha ao gravar a variável de ambiente")
 	}
 
+	return notifyUserEnvironment()
+}
+
+func notifyUserEnvironment() error {
 	const (
 		broadcast     = 0xffff
 		settingChange = 0x001a
@@ -28,7 +31,7 @@ func setUserEnv(name, value string) error {
 	notify := windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageTimeoutW")
 	area, err := windows.UTF16PtrFromString("Environment")
 	if err != nil {
-		return fmt.Errorf("variável gravada; reabra a sessão para carregar a atualização")
+		return errors.New("variável gravada; reabra a sessão para carregar a atualização")
 	}
 	result, _, _ := notify.Call(broadcast, settingChange, 0, uintptr(unsafe.Pointer(area)), abortIfHung, 1000, 0)
 	if result == 0 {

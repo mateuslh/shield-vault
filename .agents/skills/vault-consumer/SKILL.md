@@ -12,11 +12,11 @@ Ao criar uma skill, use apenas os identificadores do cofre, da credencial e do c
 Escreva uma frase que diga qual variável o programa precisa, um comando copiável e o que acontece ao executá-lo. Exemplo para uma automação que lê `VERCEL_PASSWORD` do ambiente:
 
 ```powershell
-.\shield.exe exec --field senha VERCEL_PASSWORD financeiro vercel -- node .\scripts\sincronizar.mjs
+shield exec --field senha VERCEL_PASSWORD financeiro vercel -- node .\scripts\sincronizar.mjs
 ```
 
-Explique que a CLI busca o campo `senha` da credencial `vercel` no cofre `financeiro`, inicia o Node com `VERCEL_PASSWORD` no ambiente e substitui qualquer valor anterior dessa variável no processo iniciado. Se o Vault negar ou falhar, a CLI não inicia o programa. Para uma credencial de valor único, omita `--field senha`. Em macOS ou Linux, use `shield` se o binário estiver no PATH, ou `./shield` na pasta do binário.
+Explique que a CLI busca o campo `senha` da credencial `vercel` no cofre `financeiro`, inicia o Node com `VERCEL_PASSWORD` no ambiente e substitui qualquer valor anterior dessa variável no processo iniciado. Se o Vault negar ou falhar, a CLI não inicia o programa. Para uma credencial de valor único, omita `--field senha`. No Windows, execute `install` no binário baixado uma vez para disponibilizar `shield` no PATH do usuário. Em macOS ou Linux, use `shield` pelo PATH ou `./shield` na pasta do binário.
 
-O executor precisa da CLI, de `SHIELD_URL` apontando para `https://shield-api.mateuslh.com` (ou para o Vault indicado pelo usuário) e de `SHIELD_USER_TOKEN` fornecido pelo ambiente de execução. Cada pessoa usa seu token individual com acesso à credencial. A CLI resolve o segredo na hora de executar. Para conferir a conta e os acessos disponíveis, use `shield whoami` e `shield list`.
+O executor precisa da CLI, de `SHIELD_URL` apontando para `https://shield-api.mateuslh.com` (ou para o Vault indicado pelo usuário) e de `SHIELD_USER_TOKEN` fornecido pelo ambiente de execução. No Windows, a pessoa pode usar `shield configure` uma vez para salvar seu token individual no perfil. Em runners, injete o token pelo mecanismo de segredos do ambiente. Cada pessoa usa seu token individual com acesso à credencial. A CLI resolve o segredo na hora de executar. Para conferir a conta e os acessos disponíveis, use `shield whoami` e `shield list`.
 
 Use `exec` como padrão, inclusive para documentação. Reserve `env set` para quando o usuário quiser gravar explicitamente a variável no perfil do Windows. Durante a autoria, valide a sintaxe com `shield help` ou com credenciais de teste. Preserve segredos reais para a execução autorizada do programa e evite executar `get --raw` como demonstração, pois ele escreve o segredo em stdout.

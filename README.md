@@ -6,19 +6,18 @@ Gerenciador de credenciais para skills. A API Go e o painel web são compilados 
 ## Usar o Vault em uma skill
 
 1. O administrador cria a credencial no [painel](https://hemkemeier-vaults.vercel.app), publica e libera acesso pelo setor ou diretamente para a pessoa.
-2. O consumidor baixa a CLI em [GitHub Releases](https://github.com/mateuslh/shield-vault/releases/latest) e configura `SHIELD_USER_TOKEN` no ambiente de execução com o seu token individual. A pessoa que executa a skill fornece esse token pelo mecanismo de segredos do runner.
-3. No Windows, coloque o executável escolhido na pasta de trabalho com o nome `shield.exe`. Aponte a CLI para o serviço e confirme a conta e as credenciais disponíveis.
+2. O consumidor baixa e instala a CLI uma vez seguindo [Instalar a CLI no Windows](#instalar-a-cli-no-windows). Depois, roda `shield configure` para validar e salvar o token individual no perfil. Em runners, injete `SHIELD_USER_TOKEN` pelo mecanismo de segredos do ambiente.
+3. Confirme a conta e as credenciais disponíveis de qualquer pasta.
 
 ```powershell
-$env:SHIELD_URL = 'https://shield-api.mateuslh.com'
-.\shield.exe whoami
-.\shield.exe list
+shield whoami
+shield list
 ```
 
 Para uma skill que precisa de `VERCEL_PASSWORD`, rode o exemplo abaixo substituindo o caminho do script pelo comando que a sua skill executa.
 
 ```powershell
-.\shield.exe exec --field senha VERCEL_PASSWORD financeiro vercel -- node .\scripts\sincronizar.mjs
+shield exec --field senha VERCEL_PASSWORD financeiro vercel -- node .\scripts\sincronizar.mjs
 ```
 
 A CLI busca `financeiro/vercel`, pega o campo `senha` e inicia o programa com `VERCEL_PASSWORD` no ambiente. Se a variável já existir, o processo iniciado recebe o valor atual do Vault. Se a busca falhar, o programa não começa. A skill distribuída contém o nome da variável e esse comando. Quem executa a skill fornece o token e o Vault fornece o segredo em tempo de execução.
@@ -31,7 +30,7 @@ Exemplo de pedido no Codex:
 
 > Use `$vault-consumer` para criar uma skill que executa `node scripts/sincronizar.mjs`. O programa lê `VERCEL_PASSWORD`, que vem do campo `senha` da credencial `vercel` no cofre `financeiro`. Inclua o comando de execução e explique o que ele faz.
 
-Para compilar a CLI em macOS ou Linux, rode `go build -trimpath -o bin/shield ./apps/cli` na raiz e use `./bin/shield` no lugar de `.\shield.exe`.
+Para compilar a CLI em macOS ou Linux, rode `go build -trimpath -o bin/shield ./apps/cli` na raiz e use `./bin/shield` no lugar de `shield`.
 
 ## Executar localmente
 
@@ -106,9 +105,27 @@ A interface de gerenciamento pode atribuir permissões a colaboradores. Proteja 
 
 Referência de segurança para privilégios mínimos e armazenamento de segredos. [OWASP Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)
 
-## CLI para Windows
+## Instalar a CLI no Windows
 
-Em [GitHub Releases](https://github.com/mateuslh/shield-vault/releases/latest), baixe `shield-windows-amd64.exe` para Windows x64 ou `shield-windows-arm64.exe` para Windows ARM64. Renomeie o executável escolhido para `shield.exe`. Para compilar a partir do código-fonte em PowerShell:
+Baixe uma vez em [GitHub Releases](https://github.com/mateuslh/shield-vault/releases/latest). Escolha `shield-windows-amd64.exe` para Windows x64 ou `shield-windows-arm64.exe` para ARM64. Abra o PowerShell na pasta em que baixou o arquivo e rode um destes comandos:
+
+```powershell
+.\shield-windows-amd64.exe install
+# Em Windows ARM64, use .\shield-windows-arm64.exe install
+```
+
+A CLI é copiada para `%LOCALAPPDATA%\Programs\HemkemeierVaults\bin\shield.exe`. A instalação adiciona a pasta ao PATH do usuário e configura a URL de produção quando o perfil ainda não tem uma URL. Você pode apagar o arquivo baixado após a instalação. Para atualizar, use `install` no executável de uma versão nova. As variáveis persistidas do usuário são carregadas por novas sessões do Windows. [Microsoft Learn](https://learn.microsoft.com/en-us/dotnet/api/system.environment.setenvironmentvariable).
+
+Abra um PowerShell novo pelo menu Iniciar e execute:
+
+```powershell
+shield configure
+shield whoami
+```
+
+`configure` pede seu token com entrada oculta, valida a conta e grava `SHIELD_USER_TOKEN` no perfil. Rode de novo quando precisar trocar o token. A CLI usa primeiro as variáveis do processo atual, quando definidas, ou os valores do perfil do Windows.
+
+Para compilar a partir do código-fonte em PowerShell:
 
 ```powershell
 $env:GOOS = 'windows'
@@ -121,10 +138,10 @@ Injete `SHIELD_USER_TOKEN` pelo ambiente do processo. Use o endereço HTTPS da e
 
 ```powershell
 $env:SHIELD_URL = 'https://vault.empresa.example'
-.\shield.exe whoami
-.\shield.exe list
-.\shield.exe get financeiro api-pagamentos
-.\shield.exe get --raw financeiro api-pagamentos
+shield whoami
+shield list
+shield get financeiro api-pagamentos
+shield get --raw financeiro api-pagamentos
 ```
 
 `get` retorna JSON por padrão. `--raw` envia somente o valor a stdout, preservando quebras de linha do próprio segredo. Use JSON para transportar valores multilinha por pipelines PowerShell que tratam saída nativa como texto linha a linha. Falhas retornam código de saída 1 e uma mensagem em stderr. A CLI lê o token do ambiente e recusa redirecionamentos.
@@ -136,7 +153,7 @@ As telas de criação enviam `If-None-Match: *` nos cadastros de cofres, credenc
 Para uma skill, prefira buscar o segredo ao iniciar o processo:
 
 ```powershell
-.\shield.exe exec PAYMENT_API_KEY financeiro api-pagamentos -- .\minha-skill.exe
+shield exec PAYMENT_API_KEY financeiro api-pagamentos -- .\minha-skill.exe
 ```
 
 O valor do Vault substitui qualquer valor anterior de `PAYMENT_API_KEY` no ambiente do programa e é herdado pelos subprocessos. A CLI inicia o executável diretamente, encaminha a entrada e a saída e preserva o código de saída do programa. Se a consulta falhar, o programa não é iniciado.
@@ -144,7 +161,7 @@ O valor do Vault substitui qualquer valor anterior de `PAYMENT_API_KEY` no ambie
 Para configurar o perfil do usuário Windows e disponibilizar o valor em novas sessões:
 
 ```powershell
-.\shield.exe env set PAYMENT_API_KEY financeiro api-pagamentos
+shield env set PAYMENT_API_KEY financeiro api-pagamentos
 ```
 
 O comando cria ou sobrescreve a variável após uma consulta bem-sucedida. Reabra o terminal para carregar a atualização. O valor persistido fica legível no perfil do usuário. Revogar acesso no Vault impede novas consultas e não apaga cópias já gravadas. Para remover a variável persistida, use `[Environment]::SetEnvironmentVariable('PAYMENT_API_KEY', $null, 'User')`.
@@ -152,7 +169,7 @@ O comando cria ou sobrescreve a variável após uma consulta bem-sucedida. Reabr
 Para atualizar somente o terminal PowerShell 7 já aberto:
 
 ```powershell
-$result = .\shield.exe get financeiro api-pagamentos
+$result = shield get financeiro api-pagamentos
 if ($LASTEXITCODE -eq 0) {
     $env:PAYMENT_API_KEY = ($result | ConvertFrom-Json -ErrorAction Stop).value
 }
@@ -178,10 +195,10 @@ O corpo administrativo de criação usa `{"kind":"login","fields":{"username":"m
 Segredos existentes de valor único continuam aceitando o corpo com `value` e retornando `{"value":"…"}`. Se você adicionar campos a um segredo antigo, mantenha o campo `value` para preservar as integrações que leem o valor de sempre.
 
 ```powershell
-.\shield.exe get financeiro vercel
-.\shield.exe get --raw --field senha financeiro vercel
-.\shield.exe exec --field senha VERCEL_PASSWORD financeiro vercel -- .\minha-skill.exe
-.\shield.exe env set --field senha VERCEL_PASSWORD financeiro vercel
+shield get financeiro vercel
+shield get --raw --field senha financeiro vercel
+shield exec --field senha VERCEL_PASSWORD financeiro vercel -- .\minha-skill.exe
+shield env set --field senha VERCEL_PASSWORD financeiro vercel
 ```
 
 ## Setores e validade do token

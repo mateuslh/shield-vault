@@ -8,7 +8,53 @@ on:
 permissions:
   contents: write
 jobs:
+  windows-install:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test ./apps/cli
+      - name: Validate per-user installation and repeatability
+        shell: pwsh
+        run: |
+          go build -trimpath -o "$env:RUNNER_TEMP/shield-download.exe" ./apps/cli
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar a CLI' }
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'vault-profile'
+          $key = Get-Item HKCU:\Environment
+          $baseline = '%USERPROFILE%\shield-fixture'
+          $key.SetValue('Path', $baseline, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+          [Environment]::SetEnvironmentVariable('SHIELD_URL', 'https://example.com', 'User')
+          & "$env:RUNNER_TEMP/shield-download.exe" install
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar no perfil' }
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\HemkemeierVaultsin'
+          $expected = Join-Path $folder shield.exe
+          if (!(Test-Path $expected)) { throw 'Executável ausente' }
+          $key = Get-Item HKCU:\Environment
+          $read = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+          $originalPath = $key.GetValue('Path', '', $read)
+          if ($originalPath -ne "$baseline;$folder") { throw 'PATH original e entrada da CLI esperados' }
+          if ($key.GetValueKind('Path') -ne 'ExpandString') { throw 'Formato do PATH alterado' }
+          if ([Environment]::GetEnvironmentVariable('SHIELD_URL', 'User') -ne 'https://example.com') { throw 'URL existente foi alterada' }
+          & "$env:RUNNER_TEMP/shield-download.exe" install
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao reinstalar' }
+          if ((Get-Item HKCU:\Environment).GetValue('Path', '', $read) -ne $originalPath) { throw 'PATH duplicado após reinstalar' }
+          $env:Path = [Environment]::ExpandEnvironmentVariables($originalPath) + ';' + $env:Path
+          if ((Get-Command shield.exe).Source -ne $expected) { throw 'A CLI não foi encontrada pelo PATH' }
+          Set-Location $env:RUNNER_TEMP
+          Remove-Item "$env:RUNNER_TEMP/shield-download.exe"
+          shield help
+          if ($LASTEXITCODE -ne 0) { throw 'CLI instalada indisponível' }
+          shield install
+          if ($LASTEXITCODE -ne 0) { throw 'Reinstalação a partir da cópia instalada falhou' }
   build:
+    needs: windows-install
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:

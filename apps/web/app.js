@@ -472,15 +472,21 @@ function integration() {
   const options = el('div', undefined, 'stack');
   for (const [title, description, snippet] of [
     ['PowerShell · Processo da skill', 'Define a variável para o programa iniciado e seus subprocessos.',
-      '$env:SHIELD_URL = "' + location.origin + '"\n.\\shield.exe exec --field senha VERCEL_PASSWORD financeiro vercel -- .\\minha-skill.exe'],
+      '$env:SHIELD_URL = "' + location.origin + '"\nshield exec --field senha VERCEL_PASSWORD financeiro vercel -- .\\minha-skill.exe'],
     ['PowerShell · Perfil do Windows', 'Grava a variável no perfil do usuário. Reabra o terminal para carregar a atualização.',
-      '.\\shield.exe env set --field senha VERCEL_PASSWORD financeiro vercel']
+      'shield env set --field senha VERCEL_PASSWORD financeiro vercel']
   ]) {
     const card = el('section', undefined, 'card stack');
     card.append(el('h2', title), el('p', description), el('pre', snippet), button('Copiar comando', () => copy(snippet), 'quiet'));
     options.append(card);
   }
-  layout('integration', header('Integração com skills', 'Configure SHIELD_USER_TOKEN no ambiente e escolha onde disponibilizar o segredo.'), options);
+  const setup = el('section', undefined, 'card stack');
+  const download = el('a', 'Baixar a CLI para Windows');
+  download.href = 'https://github.com/mateuslh/shield-vault/releases/latest';
+  setup.append(el('h2', 'Instalação no Windows'), download,
+    el('p', 'Rode install no arquivo baixado e abra um novo PowerShell. Depois, use shield configure para salvar seu token individual no perfil.'));
+  options.prepend(setup);
+  layout('integration', header('Integração com skills', 'Instale a CLI uma vez e use shield de qualquer pasta.'), options);
 }
 
 function issueToken(member, refresh) {

@@ -22,6 +22,8 @@ import (
 const usage = `Mateus Hemkemeier Vaults CLI
 
 Uso
+  shield install      (instala no perfil do Windows)
+  shield configure    (configura o token no perfil do Windows)
   shield get [--raw] [--field CAMPO] <cofre> <credencial>
   shield exec [--field CAMPO] <VAR> <cofre> <credencial> -- <programa> [args...]
   shield env set [--field CAMPO] <VAR> <cofre> <credencial>  (perfil do usuário no Windows)
@@ -42,7 +44,7 @@ var identifier = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Getenv, os.Stdout); err != nil {
+	if err := run(ctx, os.Args[1:], runtimeEnv, os.Stdout); err != nil {
 		var child *exec.ExitError
 		if errors.As(err, &child) && child.ExitCode() > 0 {
 			os.Exit(child.ExitCode())
@@ -63,6 +65,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	var path string
 	var raw bool
 	switch args[0] {
+	case "install", "configure":
+		if len(args) != 1 {
+			return errors.New("uso: shield " + args[0])
+		}
+		if args[0] == "install" {
+			return installCLI(getenv, out)
+		}
+		return configureCLI(ctx, getenv, out)
 	case "get":
 		flags := flag.NewFlagSet("get", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
