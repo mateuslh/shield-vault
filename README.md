@@ -2,6 +2,37 @@
 
 Gerenciador de credenciais para skills. A API Go e o painel web são compilados no mesmo binário. O PostgreSQL armazena cofres, credenciais, colaboradores, tokens e permissões.
 
+
+## Usar o Vault em uma skill
+
+1. O administrador cria a credencial no [painel](https://hemkemeier-vaults.vercel.app), publica e libera acesso pelo setor ou diretamente para a pessoa.
+2. O consumidor baixa a CLI em [GitHub Releases](https://github.com/mateuslh/shield-vault/releases/latest) e configura `SHIELD_USER_TOKEN` no ambiente de execução com o seu token individual. A pessoa que executa a skill fornece esse token pelo mecanismo de segredos do runner.
+3. No Windows, coloque o executável escolhido na pasta de trabalho com o nome `shield.exe`. Aponte a CLI para o serviço e confirme a conta e as credenciais disponíveis.
+
+```powershell
+$env:SHIELD_URL = 'https://shield-api.mateuslh.com'
+.\shield.exe whoami
+.\shield.exe list
+```
+
+Para uma skill que precisa de `VERCEL_PASSWORD`, rode o exemplo abaixo substituindo o caminho do script pelo comando que a sua skill executa.
+
+```powershell
+.\shield.exe exec --field senha VERCEL_PASSWORD financeiro vercel -- node .\scripts\sincronizar.mjs
+```
+
+A CLI busca `financeiro/vercel`, pega o campo `senha` e inicia o programa com `VERCEL_PASSWORD` no ambiente. Se a variável já existir, o processo iniciado recebe o valor atual do Vault. Se a busca falhar, o programa não começa. A skill distribuída contém o nome da variável e esse comando. Quem executa a skill fornece o token e o Vault fornece o segredo em tempo de execução.
+
+### Skill para quem cria skills
+
+A skill [`vault-consumer`](.agents/skills/vault-consumer/SKILL.md) orienta o Codex a escrever esse tipo de integração. Neste repositório ela já fica em `.agents/skills/`. Para usar em outro projeto, copie a pasta inteira `.agents/skills/vault-consumer` para o mesmo caminho na raiz do projeto de destino e abra uma sessão do Codex nele. [Documentação de skills do Codex](https://developers.openai.com/blog/skills-agents-sdk).
+
+Exemplo de pedido no Codex:
+
+> Use `$vault-consumer` para criar uma skill que executa `node scripts/sincronizar.mjs`. O programa lê `VERCEL_PASSWORD`, que vem do campo `senha` da credencial `vercel` no cofre `financeiro`. Inclua o comando de execução e explique o que ele faz.
+
+Para compilar a CLI em macOS ou Linux, rode `go build -trimpath -o bin/shield ./apps/cli` na raiz e use `./bin/shield` no lugar de `.\shield.exe`.
+
 ## Executar localmente
 
 Requisitos: Go 1.26.5 ou superior, OpenSSL e Docker Compose. Também é possível usar um PostgreSQL existente apontando a variável `DATABASE_URL` para ele.
@@ -77,7 +108,7 @@ Referência de segurança para privilégios mínimos e armazenamento de segredos
 
 ## CLI para Windows
 
-Use `bin/shield-windows-amd64.exe` em Windows x64 ou `bin/shield-windows-arm64.exe` em Windows ARM64. Renomeie o executável escolhido para `shield.exe`. Para compilar a partir do código-fonte em PowerShell:
+Em [GitHub Releases](https://github.com/mateuslh/shield-vault/releases/latest), baixe `shield-windows-amd64.exe` para Windows x64 ou `shield-windows-arm64.exe` para Windows ARM64. Renomeie o executável escolhido para `shield.exe`. Para compilar a partir do código-fonte em PowerShell:
 
 ```powershell
 $env:GOOS = 'windows'
