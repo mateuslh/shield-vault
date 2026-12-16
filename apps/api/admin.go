@@ -34,6 +34,7 @@ func (s service) registerAdmin(mux *http.ServeMux) {
 	handle("PUT /v1/admin/secrets/{vault}/{name}/fields/{field}", s.changeField)
 	handle("DELETE /v1/admin/secrets/{vault}/{name}/fields/{field}", s.changeField)
 	handle("PUT /v1/admin/vaults/{vault}", s.vault)
+	handle("POST /v1/admin/vaults/{vault}/publish", s.publishBatch)
 	handle("PUT /v1/admin/secrets/{vault}/{name}", s.secret)
 	handle("PATCH /v1/admin/secrets/{vault}/{name}", s.publish)
 	handle("PUT /v1/admin/members/{member}", s.member)
@@ -120,6 +121,55 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	s.change(w, r, true, `UPDATE secrets SET published=coalesce($3,published),kind=coalesce($4,kind) WHERE vault=$1 AND name=$2`,
 		r.PathValue("vault"), r.PathValue("name"), input.Published, input.Kind)
+}
+
+func (s service) publishBatch(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		All   bool     `json:"all"`
+		Names []string `json:"names"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if (input.All && input.Names != nil) || (!input.All && (len(input.Names) == 0 || len(input.Names) > 1000)) {
+		fail(w, 400, "Selecione até 1000 credenciais ou todos os rascunhos do cofre.")
+		return
+	}
+	seen := make(map[string]bool, len(input.Names))
+	for _, name := range input.Names {
+		if !slug.MatchString(name) || seen[name] {
+			fail(w, 400, "Informe identificadores válidos e únicos.")
+			return
+		}
+		seen[name] = true
+	}
+	var exists, complete bool
+	var published int
+	err := s.db.QueryRow(r.Context(), `
+  WITH scope AS (
+    SELECT EXISTS(SELECT 1 FROM vaults WHERE id=$1) AS vault_exists,
+      ($2::text[] IS NULL OR (SELECT count(*) FROM secrets WHERE vault=$1 AND name=ANY($2))=cardinality($2)) AS all_present
+  ), updated AS (
+    UPDATE secrets s SET published=true FROM scope
+    WHERE scope.vault_exists AND scope.all_present AND s.vault=$1 AND NOT s.published
+      AND ($2 IS NULL OR s.name=ANY($2))
+    RETURNING 1
+  )
+  SELECT vault_exists,all_present,(SELECT count(*) FROM updated) FROM scope
+ `, r.PathValue("vault"), input.Names).Scan(&exists, &complete, &published)
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	if !exists {
+		fail(w, 404, "Cofre indisponível.")
+		return
+	}
+	if !complete {
+		fail(w, 409, "A seleção mudou. Atualize a lista e selecione novamente.")
+		return
+	}
+	reply(w, 200, map[string]int{"published": published})
 }
 
 func (s service) member(w http.ResponseWriter, r *http.Request) {

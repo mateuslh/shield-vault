@@ -234,3 +234,8 @@ dialog form > button[type=submit] {
   position: sticky; bottom: 0; z-index: 1;
   min-height: 37px; box-shadow: 0 0 0 5px #fff, 0 8px 16px #2f51973a;
 }
+.batch-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.batch-count { margin-right: auto; color: var(--muted); font-size: .84rem; }
+.batch-row { display: grid; grid-template-columns: 18px minmax(0,1fr) auto; align-items: center; }
+.batch-checkbox { width: 16px; height: 16px; margin: 0; accent-color: var(--blue); }
+.batch-checkbox:disabled { opacity: .3; }

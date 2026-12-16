@@ -222,3 +222,7 @@ Na atualização do colaborador, envie `"sectors":[]` para remover todas as asso
 Escolha um cofre na lista de **Cofres** e use **Nova credencial** dentro dele. Para cadastrar centenas de campos juntos, selecione **Importar campos em JSON** e cole um objeto de chaves e valores de texto. Abra a credencial para buscar, adicionar, atualizar ou remover um campo por vez. Na tela do colaborador, apenas o campo selecionado é revelado.
 
 O painel pede 20 itens por página. As consultas de catálogo aceitam `q`, `offset` e `limit` (de 1 a 100), e retornam `{"items":[...],"more":true}` quando existe uma próxima página. Use `GET /v1/catalog` para o catálogo do colaborador e `GET /v1/vaults/{vault}/secrets/{name}/fields` para os nomes dos campos. `GET /v1/secrets` e a leitura de uma credencial inteira continuam disponíveis para integrações existentes.
+
+### Publicar várias credenciais
+
+Abra um cofre para marcar os rascunhos e usar **Publicar selecionados**. A seleção permanece quando você troca de página. Use **Publicar todos os rascunhos** para publicar de uma vez todos os rascunhos daquele cofre, inclusive os de outras páginas. Confirme a operação para liberar novas consultas pelos colaboradores que já têm acesso à credencial.

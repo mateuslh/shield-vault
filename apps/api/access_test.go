@@ -182,6 +182,28 @@ func TestSectorAccessAndPermanentTokens(t *testing.T) {
 		t.Fatal("field update was not visible")
 	}
 
+	put("vaults/batch", `{}`)
+	for _, name := range []string{"a", "b", "c"} {
+		put("secrets/batch/"+name, `{"kind":"login","value":"fixture"}`)
+		put("grants/ana/batch/"+name, "")
+	}
+	const batch = "/v1/admin/vaults/batch/publish"
+	request(http.MethodPost, batch, leo, `{"all":true}`, 403)
+	request(http.MethodPost, batch, admin, `{"names":["a","missing"]}`, 409)
+	request(http.MethodGet, "/v1/vaults/batch/secrets/a", ana, "", 404)
+	data = request(http.MethodPost, batch, admin, `{"names":["a","c"]}`, 200)
+	if string(bytes.TrimSpace(data)) != `{"published":2}` {
+		t.Fatal("unexpected batch result", string(data))
+	}
+	request(http.MethodGet, "/v1/vaults/batch/secrets/a", ana, "", 200)
+	request(http.MethodGet, "/v1/vaults/batch/secrets/b", ana, "", 404)
+	data = request(http.MethodPost, batch, admin, `{"all":true}`, 200)
+	if string(bytes.TrimSpace(data)) != `{"published":1}` {
+		t.Fatal("unexpected vault publication", string(data))
+	}
+	request(http.MethodGet, "/v1/vaults/batch/secrets/b", ana, "", 200)
+	request(http.MethodGet, "/v1/vaults/work/secrets/draft", ana, "", 404)
+
 	login := httptest.NewRequest(http.MethodPost, "/v1/session", nil)
 	login.Header.Set("Authorization", "Bearer "+admin)
 	login.Header.Set("X-Vault-Session", "1")

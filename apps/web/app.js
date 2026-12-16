@@ -353,17 +353,75 @@ function editVault(vault, refresh) {
 }
 
 function credentials(vault) {
-  const list = pageList('admin/browse/credentials?vault=' + encodeURIComponent(vault.id), 'Credenciais', 'Buscar neste cofre', entry =>
-    row(entry.name, entry.kind, [button('Gerenciar', () => adminCredential(vault, entry), 'primary')],
-      [[countLabel(entry.field_count, 'campo', 'campos')], [entry.published ? 'Publicada' : 'Rascunho', entry.published]], 'row resource'),
-    'Nenhuma credencial neste cofre.');
+  const selected = new Set();
+  const tools = el('div', undefined, 'batch-actions');
+  const count = el('span', undefined, 'batch-count');
+  count.setAttribute('role', 'status');
+
+  let publishing = false;
+  function updateSelection() {
+    count.textContent = countLabel(selected.size, 'rascunho selecionado', 'rascunhos selecionados');
+    publishSelected.disabled = publishing || selected.size === 0;
+    publishAll.disabled = publishing;
+  }
+
+  async function publish(body, question) {
+    if (publishing || !confirm(question + ' As credenciais ficarão disponíveis para os colaboradores com permissão.')) return;
+    publishing = true;
+    message();
+    updateSelection();
+    try {
+      const result = await api('admin/vaults/' + vault.id + '/publish', 'POST', body);
+      selected.clear();
+      await list.refresh();
+      message(result.published ? countLabel(result.published, 'credencial publicada', 'credenciais publicadas') + '.' : 'Nenhum rascunho para publicar.');
+    } catch (error) {
+      message(error.message);
+    } finally {
+      publishing = false;
+      updateSelection();
+    }
+  }
+
+  const publishSelected = el('button', 'Publicar selecionados');
+  publishSelected.type = 'button';
+  publishSelected.onclick = () => publish({ names: [...selected] }, 'Publicar ' + countLabel(selected.size, 'rascunho', 'rascunhos') + ' de ' + vault.id + '?');
+  const publishAll = el('button', 'Publicar todos os rascunhos', 'quiet');
+  publishAll.type = 'button';
+  publishAll.onclick = () => publish({ all: true }, 'Publicar todos os rascunhos de ' + vault.id + ', incluindo os de outras páginas?');
+  tools.append(count, publishSelected, publishAll);
+  updateSelection();
+
+  const list = pageList('admin/browse/credentials?vault=' + encodeURIComponent(vault.id), 'Credenciais', 'Buscar neste cofre', entry => {
+    const item = row(entry.name, entry.kind, [button('Gerenciar', () => adminCredential(vault, entry), 'primary')],
+      [[countLabel(entry.field_count, 'campo', 'campos')], [entry.published ? 'Publicada' : 'Rascunho', entry.published]], 'row resource batch-row');
+    const checkbox = el('input', undefined, 'batch-checkbox');
+    checkbox.type = 'checkbox';
+    checkbox.setAttribute('aria-label', 'Selecionar ' + entry.name);
+    checkbox.checked = selected.has(entry.name) && !entry.published;
+    checkbox.disabled = entry.published;
+    checkbox.onchange = () => {
+      if (publishing) {
+        checkbox.checked = selected.has(entry.name);
+        return;
+      }
+      if (checkbox.checked && selected.size >= 1000) {
+        checkbox.checked = false;
+        message('Selecione até 1000 rascunhos por vez.');
+      } else if (checkbox.checked) selected.add(entry.name);
+      else selected.delete(entry.name);
+      updateSelection();
+    };
+    item.prepend(checkbox);
+    return item;
+  }, 'Nenhuma credencial neste cofre.');
   const controls = el('div', undefined, 'actions');
   controls.append(button('Editar cofre', () => editVault(vault, list.refresh)), button('Excluir cofre vazio',
     () => remove('vaults/' + vault.id, 'Excluir este cofre vazio?', vaults), 'quiet danger'));
   const breadcrumb = back('Todos os cofres', vaults);
   breadcrumb.append(controls);
   layout('vaults', breadcrumb, detailHeader(vault.id, vault.description,
-    button('Nova credencial', () => newCredential(vault), 'primary')), list.root);
+    button('Nova credencial', () => newCredential(vault), 'primary')), tools, list.root);
 }
 
 function newCredential(vault) {
