@@ -1,13 +1,20 @@
 name: Build Mateus Hemkemeier Vaults
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -27,8 +34,10 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -trimpath -o dist/shield-windows-amd64.exe ./apps/cli
           GOOS=windows GOARCH=arm64 go build -trimpath -o dist/shield-windows-arm64.exe ./apps/cli
           (cd dist && sha256sum shield-* > SHA256SUMS)
-      - uses: actions/upload-artifact@v6
-        with:
-          name: shield-vault-binaries
-          path: dist/
-          if-no-files-found: error
+      - name: Publish versioned binaries
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes
