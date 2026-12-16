@@ -110,6 +110,7 @@ function form(fields, label, save) {
     const input = el(type === 'textarea' || type === 'select' ? type : 'input');
     input.name = name;
     if (type === 'select') {
+      input.setAttribute('aria-label', caption);
       for (const [value, label] of details) input.add(new Option(label, value));
     } else {
       if (type !== 'textarea') input.type = type;
