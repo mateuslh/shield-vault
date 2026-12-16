@@ -193,3 +193,9 @@ pre, .field-details code {
   .hero { border-radius: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+
+.form-field, .identifier-help { display: grid; gap: 5px; min-width: 0; }
+.identifier-help { font-size: .79rem; overflow-wrap: anywhere; }
+.identifier-help p { line-height: 1.45; }
+.identifier-help code { color: #27458a; font-size: .95em; }
+.field-editor > .identifier-help { margin-bottom: 10px; }

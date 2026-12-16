@@ -80,21 +80,50 @@ function open(title, content) {
 document.querySelector('#close').onclick = () => dialog.close();
 dialog.addEventListener('close', () => { if (!dialog.open) dialogContent.replaceChildren(); });
 
+const identifierRules = 'Use de 1 a 64 caracteres. Comece com uma letra minúscula ou um número. Depois, use letras de a a z, números, hífen (-) ou sublinhado (_). Separe palavras com hífen ou sublinhado.';
+
+function identifierInput(input, example, description) {
+  input.pattern = '[a-z0-9][a-z0-9_\\-]{0,63}';
+  input.maxLength = 64;
+  input.autocapitalize = 'none';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = example;
+  input.title = identifierRules;
+  input.setAttribute('aria-describedby', description);
+}
+
+function identifierHelp(usage, example) {
+  const help = el('div', undefined, 'identifier-help');
+  help.append(el('p', usage));
+  const rules = el('p', identifierRules + ' Exemplo: ');
+  rules.append(el('code', example));
+  help.append(rules);
+  return help;
+}
+
 function form(fields, label, save) {
   const root = el('form');
   for (const field of fields) {
-    const [name, caption, type = 'text', value = ''] = field;
+    const [name, caption, type = 'text', value = '', identifier] = field;
     const label = el('label', caption);
     const input = el(type === 'textarea' ? 'textarea' : 'input');
     input.name = name;
     if (type !== 'textarea') input.type = type;
     input.value = value;
     input.required = name !== 'description';
-    if (name === 'id' || name === 'kind') input.pattern = '[a-z0-9][a-z0-9_\\-]{0,63}';
     if (name === 'hours') { input.min = 1; input.max = 2160; }
     if (type === 'password') input.autocomplete = 'off';
     label.append(input);
-    root.append(label);
+    const group = el('div', undefined, 'form-field');
+    group.append(label);
+    if (identifier) {
+      const help = identifierHelp(identifier.usage, identifier.example);
+      help.id = 'naming-' + name;
+      identifierInput(input, identifier.example, help.id);
+      group.append(help);
+    }
+    root.append(group);
   }
   const error = el('p');
   error.setAttribute('role', 'alert');
@@ -314,10 +343,12 @@ function editFields(vault, entry) {
   const rows = el('div', undefined, 'stack');
   const errorText = el('p', undefined, 'field-hint');
   const add = button('+ Adicionar campo', () => appendField()?.focus(), 'quiet');
-  fieldset.append(legend, rows, add);
+  const fieldHelp = identifierHelp('O nome do campo identifica um valor dentro desta credencial. Escolha um nome diferente para cada campo. Na API, use ?field=client_id. Na CLI, use --field client_id.', 'client_id');
+  fieldHelp.id = 'naming-secret-fields';
+  fieldset.append(legend, fieldHelp, rows, add);
   const editor = form([
-    ...(!entry ? [['id', 'Identificador da credencial']] : []),
-    ['kind', 'Tipo', 'text', entry?.kind || 'login']
+    ...(!entry ? [['id', 'Identificador da credencial', 'text', '', { example: 'api-pagamentos', usage: 'Nome técnico e único dentro deste cofre. Ele aparece no caminho /v1/vaults/' + vault + '/secrets/api-pagamentos e no comando da CLI. O identificador fica fixo após salvar.' }]] : []),
+    ['kind', 'Tipo', 'text', entry?.kind || 'login', { example: 'api-key', usage: 'Etiqueta para classificar a credencial. Use, por exemplo, login ou api-key.' }]
   ], 'Salvar credencial', async data => {
     const fields = Object.create(null);
     for (const row of rows.children) {
@@ -347,8 +378,7 @@ function editFields(vault, entry) {
     const value = el('textarea');
     key.dataset.key = '';
     key.required = true;
-    key.pattern = '[a-z0-9][a-z0-9_\\-]{0,63}';
-    key.placeholder = 'ex. username';
+    identifierInput(key, 'client_id', fieldHelp.id);
     key.value = existing;
     key.readOnly = Boolean(existing);
     value.dataset.value = '';
@@ -392,7 +422,7 @@ function renderVaults(state) {
   const groups = [];
   const byVault = Object.groupBy(state.secrets, entry => entry.vault);
   const editVault = vault => open(vault ? 'Editar cofre' : 'Novo cofre', form([
-    ...(!vault ? [['id', 'Identificador do cofre']] : []),
+    ...(!vault ? [['id', 'Identificador do cofre', 'text', '', { example: 'financeiro', usage: 'Nome técnico e único do cofre. Ele aparece nas rotas da API e nos comandos da CLI. O identificador fica fixo após salvar.' }]] : []),
     ['description', 'Descrição', 'textarea', vault?.description]
   ], 'Salvar cofre', data => save('vaults/' + (vault?.id || data.id), 'PUT', { description: data.description }, !vault)));
   const editSecret = (vault, entry) => editFields(vault, entry);
@@ -430,7 +460,7 @@ function renderMembers(state) {
   const byMember = Object.groupBy(state.grants, grant => grant.member);
   const now = new Date();
   const editMember = member => open(member ? 'Editar colaborador' : 'Novo colaborador', form([
-    ...(!member ? [['id', 'Identificador do colaborador']] : []), ['label', 'Nome', 'text', member?.label]
+    ...(!member ? [['id', 'Identificador do colaborador', 'text', '', { example: 'mateus-silva', usage: 'Nome técnico e único usado para associar permissões e tokens. O identificador fica fixo após salvar. O campo Nome abaixo é o que aparece para a pessoa.' }]] : []), ['label', 'Nome', 'text', member?.label]
   ], 'Salvar colaborador', data => save('members/' + (member?.id || data.id), 'PUT', { label: data.label }, !member)));
   for (const member of state.members) {
     const path = 'members/' + member.id;

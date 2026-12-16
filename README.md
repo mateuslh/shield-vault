@@ -49,7 +49,7 @@ Cada colaborador tem um token vigente por vez. A emissão de outro substitui o a
 
 ## API administrativa
 
-Todas as rotas abaixo começam com `/v1/admin` e exigem o token administrativo. Identificadores usam letras minúsculas, dígitos, hífen e sublinhado, com até 64 caracteres.
+Todas as rotas abaixo começam com `/v1/admin` e exigem o token administrativo. Identificadores, tipos e nomes de campos têm de 1 a 64 caracteres. O primeiro é uma letra minúscula de a a z ou um dígito. Os demais também podem ser hífen ou sublinhado. Use, por exemplo, `api-pagamentos` ou `client_id`. Cofres e colaboradores têm identificadores únicos em suas listas. Uma credencial tem identificador único dentro do cofre, e cada campo tem nome único dentro da credencial.
 
 | Método | Caminho | Corpo JSON |
 | --- | --- | --- |
