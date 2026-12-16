@@ -19,7 +19,7 @@ func (s service) registerAdmin(mux *http.ServeMux) {
 				fail(w, 403, "Acesso administrativo necessário.")
 				return
 			}
-			for _, key := range []string{"vault", "name", "member"} {
+			for _, key := range []string{"vault", "name", "member", "sector"} {
 				if value := r.PathValue(key); value != "" && !slug.MatchString(value) {
 					fail(w, 400, "Identificador inválido.")
 					return
@@ -33,6 +33,17 @@ func (s service) registerAdmin(mux *http.ServeMux) {
 	handle("PUT /v1/admin/secrets/{vault}/{name}", s.secret)
 	handle("PATCH /v1/admin/secrets/{vault}/{name}", s.publish)
 	handle("PUT /v1/admin/members/{member}", s.member)
+	handle("PUT /v1/admin/sectors/{sector}", s.sector)
+	handle("DELETE /v1/admin/sectors/{sector}", func(w http.ResponseWriter, r *http.Request) {
+		s.change(w, r, true, `DELETE FROM sectors WHERE id=$1`, r.PathValue("sector"))
+	})
+	handle("PUT /v1/admin/sector-grants/{sector}/{vault}/{name}", func(w http.ResponseWriter, r *http.Request) {
+		s.change(w, r, false, `INSERT INTO sector_grants(sector,vault,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, r.PathValue("sector"), r.PathValue("vault"), r.PathValue("name"))
+	})
+	handle("DELETE /v1/admin/sector-grants/{sector}/{vault}/{name}", func(w http.ResponseWriter, r *http.Request) {
+		s.change(w, r, false, `DELETE FROM sector_grants WHERE sector=$1 AND vault=$2 AND name=$3`, r.PathValue("sector"), r.PathValue("vault"), r.PathValue("name"))
+	})
+
 	handle("POST /v1/admin/members/{member}/token", s.issue)
 	handle("PUT /v1/admin/grants/{member}/{vault}/{name}", func(w http.ResponseWriter, r *http.Request) {
 		s.change(w, r, false, `INSERT INTO grants(member,vault,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, r.PathValue("member"), r.PathValue("vault"), r.PathValue("name"))
@@ -60,8 +71,10 @@ func (s service) state(w http.ResponseWriter, r *http.Request) {
  'vaults', (SELECT coalesce(json_agg(v ORDER BY id),'[]') FROM vaults v),
  'secrets', (SELECT coalesce(json_agg(x ORDER BY vault,name),'[]') FROM (SELECT vault,name,kind,published,field_names FROM secrets) x),
  'members', (SELECT coalesce(json_agg(m ORDER BY id),'[]') FROM (
-   SELECT members.*, t.expires FROM members LEFT JOIN tokens t ON t.member=members.id) m),
- 'grants', (SELECT coalesce(json_agg(g ORDER BY member,vault,name),'[]') FROM grants g)
+   SELECT members.*, t.expires, t.member IS NOT NULL AS has_token FROM members LEFT JOIN tokens t ON t.member=members.id) m),
+ 'grants', (SELECT coalesce(json_agg(g ORDER BY member,vault,name),'[]') FROM grants g),
+ 'sectors', (SELECT coalesce(json_agg(s ORDER BY label,id),'[]') FROM sectors s),
+ 'sector_grants', (SELECT coalesce(json_agg(sg ORDER BY sector,vault,name),'[]') FROM sector_grants sg)
  )`).Scan(&body)
 	if err != nil {
 		storageError(w, err)
@@ -100,6 +113,28 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) {
 }
 func (s service) member(w http.ResponseWriter, r *http.Request) {
 	var input struct {
+		Label  string  `json:"label"`
+		Sector *string `json:"sector"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	input.Label = strings.TrimSpace(input.Label)
+	if input.Label == "" || len(input.Label) > 160 {
+		fail(w, 400, "Informe um nome de até 160 bytes.")
+		return
+	}
+	if input.Sector != nil && *input.Sector != "" && !slug.MatchString(*input.Sector) {
+		fail(w, 400, "Identificador de setor inválido.")
+		return
+	}
+	s.saveRecord(w, r, `INSERT INTO members(id,label,sector) VALUES($1,$2,NULLIF($3::text,''))`,
+		`ON CONFLICT(id) DO UPDATE SET label=EXCLUDED.label,sector=CASE WHEN $3 IS NULL THEN members.sector ELSE EXCLUDED.sector END`,
+		r.PathValue("member"), input.Label, input.Sector)
+}
+
+func (s service) sector(w http.ResponseWriter, r *http.Request) {
+	var input struct {
 		Label string `json:"label"`
 	}
 	if !decode(w, r, &input) {
@@ -110,32 +145,42 @@ func (s service) member(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Informe um nome de até 160 bytes.")
 		return
 	}
-	s.saveRecord(w, r, `INSERT INTO members VALUES($1,$2)`,
-		`ON CONFLICT(id) DO UPDATE SET label=EXCLUDED.label`, r.PathValue("member"), input.Label)
+	s.saveRecord(w, r, `INSERT INTO sectors(id,label) VALUES($1,$2)`,
+		`ON CONFLICT(id) DO UPDATE SET label=EXCLUDED.label`, r.PathValue("sector"), input.Label)
 }
+
 func (s service) issue(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Hours int `json:"hours"`
+		Hours     *int `json:"hours"`
+		Permanent bool `json:"permanent"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
-	if input.Hours < 1 || input.Hours > 2160 {
-		fail(w, 400, "A validade deve ser de 1 a 2160 horas.")
+	if input.Permanent {
+		if input.Hours != nil {
+			fail(w, 400, "Escolha entre validade em horas e token sem expiração.")
+			return
+		}
+	} else if input.Hours == nil || *input.Hours < 1 || *input.Hours > 2160 {
+		fail(w, 400, "Informe uma validade de 1 a 2160 horas ou selecione Sem expiração.")
 		return
 	}
 	token := "sv_" + base64.RawURLEncoding.EncodeToString(randBytes())
 	digest := sha256.Sum256([]byte(token))
-	var expires string
+	var expires *string
 	err := s.db.QueryRow(r.Context(), `INSERT INTO tokens(digest,member,expires)
- VALUES($1,$2,now()+make_interval(hours => $3))
+ VALUES($1,$2,CASE WHEN $3::integer IS NOT NULL THEN now()+make_interval(hours => $3) END)
  ON CONFLICT(member) DO UPDATE SET digest=EXCLUDED.digest,expires=EXCLUDED.expires
  RETURNING expires::text`, digest[:], r.PathValue("member"), input.Hours).Scan(&expires)
 	if err != nil {
 		storageError(w, err)
 		return
 	}
-	reply(w, 201, map[string]string{"token": token, "expires": expires})
+	reply(w, 201, struct {
+		Token   string  `json:"token"`
+		Expires *string `json:"expires"`
+	}{token, expires})
 }
 
 func randBytes() []byte {

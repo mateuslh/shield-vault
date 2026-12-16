@@ -19,3 +19,15 @@ CREATE TABLE IF NOT EXISTS grants (
  FOREIGN KEY(vault,name) REFERENCES secrets ON DELETE CASCADE
 );
 ALTER TABLE secrets ADD COLUMN IF NOT EXISTS field_names text[];
+ALTER TABLE tokens ALTER COLUMN expires DROP NOT NULL;
+CREATE TABLE IF NOT EXISTS sectors (
+ id text PRIMARY KEY, label text NOT NULL
+);
+ALTER TABLE members ADD COLUMN IF NOT EXISTS sector text REFERENCES sectors ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS members_sector_idx ON members(sector) WHERE sector IS NOT NULL;
+CREATE TABLE IF NOT EXISTS sector_grants (
+ sector text REFERENCES sectors ON DELETE CASCADE, vault text, name text,
+ PRIMARY KEY(sector,vault,name),
+ FOREIGN KEY(vault,name) REFERENCES secrets ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS sector_grants_secret_idx ON sector_grants(vault,name);

@@ -105,22 +105,26 @@ function identifierHelp(usage, example) {
 function form(fields, label, save) {
   const root = el('form');
   for (const field of fields) {
-    const [name, caption, type = 'text', value = '', identifier] = field;
+    const [name, caption, type = 'text', value = '', details] = field;
     const label = el('label', caption);
-    const input = el(type === 'textarea' ? 'textarea' : 'input');
+    const input = el(type === 'textarea' || type === 'select' ? type : 'input');
     input.name = name;
-    if (type !== 'textarea') input.type = type;
+    if (type === 'select') {
+      for (const [value, label] of details) input.add(new Option(label, value));
+    } else {
+      if (type !== 'textarea') input.type = type;
+      input.required = name !== 'description';
+    }
     input.value = value;
-    input.required = name !== 'description';
     if (name === 'hours') { input.min = 1; input.max = 2160; }
     if (type === 'password') input.autocomplete = 'off';
     label.append(input);
     const group = el('div', undefined, 'form-field');
     group.append(label);
-    if (identifier) {
-      const help = identifierHelp(identifier.usage, identifier.example);
+    if (details && type !== 'select') {
+      const help = identifierHelp(details.usage, details.example);
       help.id = 'naming-' + name;
-      identifierInput(input, identifier.example, help.id);
+      identifierInput(input, details.example, help.id);
       group.append(help);
     }
     root.append(group);
@@ -177,7 +181,10 @@ function shell(entries) {
   locationLabel.textContent = (profile.role === 'admin' ? 'Administração' : 'Área do colaborador') + ' / ' + current[1];
   accessLabel.textContent = profile.role === 'admin' ? 'Acesso administrativo' : 'Acesso individual';
   const account = el('div', undefined, 'account');
-  account.append(el('span', Array.from(profile.label)[0]?.toUpperCase() || 'S', 'initial'), el('span', profile.label));
+  const accountText = el('div');
+  accountText.append(el('div', profile.label));
+  if (profile.sector) accountText.append(el('p', profile.sector));
+  account.append(el('span', Array.from(profile.label)[0]?.toUpperCase() || 'S', 'initial'), accountText);
   identity.replaceChildren(account, button('Sair', signIn, 'quiet'));
   nav.replaceChildren(...entries.map(([id, label, icon]) => {
     const link = button('', async () => { tab = id; await render(); }, 'quiet');
@@ -282,9 +289,10 @@ async function render() {
 
   const state = await api('admin/state');
   if (version !== renderVersion) return;
-  shell([['vaults','Cofres','▤'],['members','Colaboradores','◎']]);
+  shell([['vaults','Cofres','▤'],['members','Colaboradores','◎'],['sectors','Setores','◫']]);
   if (tab === 'vaults') renderVaults(state);
-  else renderMembers(state);
+  else if (tab === 'members') renderMembers(state);
+  else renderSectors(state);
 }
 
 async function copy(value) {
@@ -455,62 +463,116 @@ function renderVaults(state) {
   );
 }
 
+function issueToken(member) {
+  const editor = form([
+    ['duration', 'Validade do token', 'select', 'timed', [['timed', 'Definir duração'], ['permanent', 'Sem expiração']]],
+    ['hours', 'Validade em horas', 'number', '168']
+  ], 'Emitir token', async data => {
+    const body = data.duration === 'permanent' ? { permanent: true } : { hours: Number(data.hours) };
+    const result = await api('admin/members/' + member.id + '/token', 'POST', body);
+    showValue('Token de ' + member.label, result.token, 'Copiar token', 'Copie agora e compartilhe por um canal seguro. A emissão revoga o token anterior.');
+    await render();
+  });
+  const duration = editor.elements.duration;
+  const hours = editor.elements.hours;
+  const hint = el('p', 'O token permanece válido até ser revogado ou substituído.', 'field-hint');
+  hint.hidden = true;
+  editor.insertBefore(hint, editor.lastElementChild.previousElementSibling);
+  duration.onchange = () => {
+    const permanent = duration.value === 'permanent';
+    hours.disabled = permanent;
+    hours.closest('.form-field').hidden = permanent;
+    hint.hidden = !permanent;
+  };
+  open('Token de ' + member.label, editor);
+}
+
 function renderMembers(state) {
   const cards = [];
   const byMember = Object.groupBy(state.grants, grant => grant.member);
+  const bySector = Object.groupBy(state.sector_grants, grant => grant.sector);
+  const sectors = new Map(state.sectors.map(sector => [sector.id, sector.label]));
   const now = new Date();
   const editMember = member => open(member ? 'Editar colaborador' : 'Novo colaborador', form([
-    ...(!member ? [['id', 'Identificador do colaborador', 'text', '', { example: 'mateus-silva', usage: 'Nome técnico e único usado para associar permissões e tokens. O identificador fica fixo após salvar. O campo Nome abaixo é o que aparece para a pessoa.' }]] : []), ['label', 'Nome', 'text', member?.label]
-  ], 'Salvar colaborador', data => save('members/' + (member?.id || data.id), 'PUT', { label: data.label }, !member)));
+    ...(!member ? [['id', 'Identificador do colaborador', 'text', '', { example: 'mateus-silva', usage: 'Nome técnico e único usado para associar permissões e tokens. O identificador fica fixo após salvar. O campo Nome abaixo é o que aparece para a pessoa.' }]] : []),
+    ['label', 'Nome', 'text', member?.label],
+    ['sector', 'Setor', 'select', member?.sector || '', [['', 'Sem setor'], ...sectors]]
+  ], 'Salvar colaborador', data => save('members/' + (member?.id || data.id), 'PUT', { label: data.label, sector: data.sector }, !member)));
   for (const member of state.members) {
     const path = 'members/' + member.id;
     const grants = byMember[member.id] || [];
+    const inherited = bySector[member.sector] || [];
+    const sectorLabel = sectors.get(member.sector);
     const expiry = member.expires && new Date(member.expires);
-    const tokenStatus = !expiry ? 'Sem token' : expiry > now ? 'Expira em ' + expiry.toLocaleString('pt-BR') : 'Token expirado';
+    const tokenStatus = !member.has_token ? 'Sem token' : !expiry ? 'Token sem expiração' : expiry > now ? 'Expira em ' + expiry.toLocaleString('pt-BR') : 'Token expirado';
     cards.push(searchable(row(member.label, member.id + ' · ' + tokenStatus, [
-      button('Permissões', () => permissions(member, state.secrets, grants)),
-      button(member.expires ? 'Substituir token' : 'Emitir token', () => open('Token de ' + member.label, form(
-        [['hours', 'Validade em horas', 'number', '168']], 'Emitir token', async data => {
-          const result = await api('admin/' + path + '/token', 'POST', { hours: Number(data.hours) });
-          showValue('Token de ' + member.label, result.token, 'Copiar token', 'Copie agora e compartilhe em um canal seguro. A emissão revoga o token anterior.');
-          await render();
-        }
-      ))),
-      ...(member.expires ? [button('Revogar token', () => remove(path + '/token', 'Revogar o token deste colaborador?'))] : []),
+      button('Permissões', () => permissions(member.label, state.secrets, grants, 'grants/' + member.id, inherited, sectorLabel)),
+      button(member.has_token ? 'Substituir token' : 'Emitir token', () => issueToken(member)),
+      ...(member.has_token ? [button('Revogar token', () => remove(path + '/token', 'Revogar o token deste colaborador?'))] : []),
       button('Editar', () => editMember(member)),
       button('Excluir', () => remove(path, 'Excluir o colaborador, o token e suas permissões?'), 'quiet danger')
-    ], [[countLabel(grants.length, 'permissão', 'permissões')], ...(expiry > now ? [['Token ativo', true]] : [])]), member.label, member.id));
+    ], [[sectorLabel || 'Sem setor'], [countLabel(grants.length, 'permissão individual', 'permissões individuais')], ...(inherited.length ? [[countLabel(inherited.length, 'acesso do setor', 'acessos do setor'), true]] : [])]), member.label, member.id, sectorLabel));
   }
   screen.replaceChildren(
-    header('Colaboradores', 'Gerencie tokens e escolha quais credenciais cada pessoa pode consultar.', button('Novo colaborador', () => editMember(), 'primary')),
-    metrics([['Colaboradores', state.members.length], ['Tokens ativos', state.members.filter(member => member.expires && new Date(member.expires) > now).length], ['Permissões concedidas', state.grants.length]]),
-    inventory('Pessoas', cards, 'Buscar colaboradores', 'Cadastre um colaborador para distribuir acessos individuais.')
+    header('Colaboradores', 'Associe cada pessoa a um setor e complemente o acesso com permissões individuais.', button('Novo colaborador', () => editMember(), 'primary')),
+    metrics([['Colaboradores', state.members.length], ['Tokens ativos', state.members.filter(member => member.has_token && (!member.expires || new Date(member.expires) > now)).length], ['Permissões individuais', state.grants.length]]),
+    inventory('Pessoas', cards, 'Buscar colaboradores ou setores', 'Cadastre um colaborador para distribuir acessos individuais.')
   );
 }
 
-function permissions(member, secrets, grants) {
+function renderSectors(state) {
+  const grants = Object.groupBy(state.sector_grants, grant => grant.sector);
+  const members = Object.groupBy(state.members, member => member.sector);
+  const edit = sector => open(sector ? 'Editar setor' : 'Novo setor', form([
+    ...(!sector ? [['id', 'Identificador do setor', 'text', '', { example: 'engenharia', usage: 'Nome técnico e único do setor. O identificador fica fixo após salvar.' }]] : []),
+    ['label', 'Nome', 'text', sector?.label]
+  ], 'Salvar setor', data => save('sectors/' + (sector?.id || data.id), 'PUT', { label: data.label }, !sector)));
+  const cards = state.sectors.map(sector => {
+    const access = grants[sector.id] || [];
+    const people = members[sector.id] || [];
+    return searchable(row(sector.label, sector.id, [
+      button('Credenciais do setor', () => permissions(sector.label, state.secrets, access, 'sector-grants/' + sector.id), 'primary'),
+      button('Editar', () => edit(sector)),
+      button('Excluir', () => remove('sectors/' + sector.id, 'Excluir o setor e remover o acesso herdado de todos os seus colaboradores?'), 'quiet danger')
+    ], [[countLabel(people.length, 'colaborador', 'colaboradores')], [countLabel(access.length, 'credencial', 'credenciais')]]), sector.label, sector.id);
+  });
+  screen.replaceChildren(
+    header('Setores', 'Escolha as credenciais que os colaboradores de cada setor podem consultar.', button('Novo setor', () => edit(), 'primary')),
+    inventory('Setores cadastrados', cards, 'Buscar setores', 'Crie um setor para compartilhar um conjunto de credenciais com a equipe.')
+  );
+}
+
+function permissions(label, secrets, grants, scope, inherited = [], sectorLabel) {
   const content = el('div', undefined, 'stack');
-  if (!secrets.length) content.append(el('p', 'Cadastre uma credencial para conceder acesso.'));
+  if (sectorLabel) content.append(el('p', 'Os acessos de ' + sectorLabel + ' somam-se às permissões individuais.'));
   const granted = new Set(grants.map(grant => grant.vault + '/' + grant.name));
-  for (const entry of secrets) {
-    const allowed = granted.has(entry.vault + '/' + entry.name);
-    const path = `grants/${member.id}/${entry.vault}/${entry.name}`;
+  const inheritedKeys = new Set(inherited.map(grant => grant.vault + '/' + grant.name));
+  const rows = secrets.map(entry => {
+    const key = entry.vault + '/' + entry.name;
+    const allowed = granted.has(key);
+    const inheritedAccess = inheritedKeys.has(key);
     const feedback = el('p');
     feedback.setAttribute('role', 'status');
     const toggle = button(allowed ? 'Revogar' : 'Conceder', async () => {
       const revoke = toggle.getAttribute('aria-pressed') === 'true';
       try {
-        await api('admin/' + path, revoke ? 'DELETE' : 'PUT');
+        await api('admin/' + scope + '/' + key, revoke ? 'DELETE' : 'PUT');
         toggle.textContent = revoke ? 'Conceder' : 'Revogar';
         toggle.setAttribute('aria-pressed', String(!revoke));
-        feedback.textContent = revoke ? 'Acesso revogado.' : 'Acesso concedido.';
+        feedback.textContent = revoke && inheritedAccess ? 'Acesso individual revogado. O acesso do setor continua ativo.' : revoke ? 'Acesso revogado.' : 'Acesso concedido.';
         await render();
       } catch (error) { feedback.textContent = error.message; }
     }, 'quiet');
     toggle.setAttribute('aria-pressed', String(allowed));
-    content.append(row(entry.name, entry.vault, [toggle], [[entry.published ? 'Publicada' : 'Rascunho', entry.published]]), feedback);
-  }
-  open('Permissões de ' + member.label, content);
+    const item = el('div', undefined, 'stack');
+    item.append(row(entry.name, entry.vault, [toggle], [
+      [entry.published ? 'Publicada' : 'Rascunho', entry.published],
+      ...(inheritedAccess ? [['Herdada do setor', true]] : [])
+    ]), feedback);
+    return searchable(item, entry.name, entry.vault);
+  });
+  content.append(inventory('Credenciais', rows, 'Buscar credenciais', 'Cadastre uma credencial para conceder acesso.'));
+  open('Permissões de ' + label, content);
 }
 
 signIn();

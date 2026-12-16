@@ -152,3 +152,19 @@ Segredos existentes de valor único continuam aceitando o corpo com `value` e re
 .\shield.exe exec --field senha VERCEL_PASSWORD financeiro vercel -- .\minha-skill.exe
 .\shield.exe env set --field senha VERCEL_PASSWORD financeiro vercel
 ```
+
+## Setores e validade do token
+
+Em **Setores**, crie um setor e escolha quais credenciais ele pode acessar. Associe o colaborador ao setor na tela **Colaboradores**. O token individual passa a acessar a união das credenciais publicadas do setor e das concedidas diretamente à pessoa. Ao remover alguém do setor, a pessoa perde o acesso herdado. As permissões individuais continuam vigentes.
+
+Na emissão, escolha uma duração de 1 a 2160 horas ou **Sem expiração**. Um token sem expiração continua válido até ser revogado ou substituído. O token identifica uma única pessoa, independentemente do setor.
+
+| Método | Rota sob `/v1/admin` | Corpo JSON |
+| --- | --- | --- |
+| PUT | `/sectors/{sector}` | `{"label":"Engenharia"}` |
+| DELETE | `/sectors/{sector}` | |
+| PUT, DELETE | `/sector-grants/{sector}/{vault}/{name}` | |
+| PUT | `/members/{member}` | `{"label":"Ana","sector":"engenharia"}` |
+| POST | `/members/{member}/token` | `{"permanent":true}` ou `{"hours":168}` |
+
+Na atualização do colaborador, envie `"sector":""` para remover a associação. Omitir a propriedade preserva o setor anterior.

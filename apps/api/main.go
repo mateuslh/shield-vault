@@ -113,15 +113,20 @@ func (s service) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var label string
-	err := s.db.QueryRow(r.Context(), `SELECT m.label FROM tokens t JOIN members m ON m.id=t.member
- WHERE t.digest=$1 AND t.expires>now()`, digest).Scan(&label)
+	var sector *string
+	err := s.db.QueryRow(r.Context(), `SELECT m.label, sc.label FROM tokens t JOIN members m ON m.id=t.member
+ LEFT JOIN sectors sc ON sc.id=m.sector`+activeToken, digest).Scan(&label, &sector)
 	if tokenError(w, err) {
 		return
 	}
-	reply(w, 200, map[string]string{"role": "member", "label": label})
+	profile := map[string]string{"role": "member", "label": label}
+	if sector != nil {
+		profile["sector"] = *sector
+	}
+	reply(w, 200, profile)
 }
 
-const activeToken = ` WHERE t.digest=$1 AND t.expires>now()`
+const activeToken = ` WHERE t.digest=$1 AND (t.expires IS NULL OR t.expires>now())`
 
 func (s service) read(w http.ResponseWriter, r *http.Request) {
 	digest := s.collaborator(w, r)
@@ -141,8 +146,11 @@ func (s service) read(w http.ResponseWriter, r *http.Request) {
 	var payload []byte
 	var structured bool
 	err := s.db.QueryRow(r.Context(), `SELECT x.payload, x.field_names IS NOT NULL FROM tokens t
- LEFT JOIN grants g ON g.member=t.member AND g.vault=$2 AND g.name=$3
- LEFT JOIN secrets x ON x.vault=g.vault AND x.name=g.name AND x.published`+activeToken, digest, vault, name).Scan(&payload, &structured)
+ JOIN members m ON m.id=t.member
+ LEFT JOIN secrets x ON x.vault=$2 AND x.name=$3 AND x.published AND (
+   EXISTS (SELECT 1 FROM grants g WHERE g.member=m.id AND g.vault=x.vault AND g.name=x.name)
+   OR EXISTS (SELECT 1 FROM sector_grants sg WHERE sg.sector=m.sector AND sg.vault=x.vault AND sg.name=x.name)
+ )`+activeToken, digest, vault, name).Scan(&payload, &structured)
 	if tokenError(w, err) {
 		return
 	}
@@ -198,8 +206,14 @@ func (s service) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.db.Query(r.Context(), `SELECT a.vault,a.name,a.kind,a.field_names FROM tokens t
- LEFT JOIN LATERAL (SELECT x.vault,x.name,x.kind,x.field_names FROM grants g JOIN secrets x USING(vault,name)
- WHERE g.member=t.member AND x.published) a ON true`+activeToken+` ORDER BY a.vault,a.name`, digest)
+ JOIN members m ON m.id=t.member
+ LEFT JOIN LATERAL (
+   SELECT x.vault,x.name,x.kind,x.field_names FROM (
+     SELECT vault,name FROM grants WHERE member=m.id
+     UNION
+     SELECT vault,name FROM sector_grants WHERE sector=m.sector
+   ) visible JOIN secrets x USING(vault,name) WHERE x.published
+ ) a ON true`+activeToken+` ORDER BY a.vault,a.name`, digest)
 	if err != nil {
 		storageError(w, err)
 		return
