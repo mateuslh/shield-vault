@@ -33,7 +33,7 @@ jobs:
           [Environment]::SetEnvironmentVariable('SHIELD_URL', 'https://example.com', 'User')
           & "$env:RUNNER_TEMP/shield-download.exe" install
           if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar no perfil' }
-          $folder = Join-Path $env:LOCALAPPDATA 'Programs\HemkemeierVaultsin'
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\HemkemeierVaults\bin'
           $expected = Join-Path $folder shield.exe
           if (!(Test-Path $expected)) { throw 'Executável ausente' }
           $key = Get-Item HKCU:\Environment
