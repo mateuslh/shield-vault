@@ -132,3 +132,23 @@ if ($LASTEXITCODE -eq 0) {
 O workflow [Build Mateus Hemkemeier Vaults](.github/workflows/build.yml) testa e compila o projeto. Tags `v*` publicam os binários da API Linux e da CLI Windows no GitHub Releases com hashes SHA-256. O deploy da API na juridiques-vm usa a unidade [shield-vault.service](deploy/shield-vault.service). A configuração e a chave de criptografia ficam em `/etc/shield-vault/service.env`, legível por root.
 
 Em produção, o [painel da Vercel](https://hemkemeier-vaults.vercel.app) usa [rewrites](apps/web/vercel.json) para encaminhar `/v1/*` pela origem HTTPS `shield-api.mateuslh.com`. O serviço ocupa a porta local 8020 que era usada pela recording-api do Tá Gravando. O alias `recording-api.mateuslh.com` continua com a política anterior do Cloudflare Access. A API escuta no loopback da VM e usa o banco dedicado `shield_vault` na instância PostgreSQL existente. O GitHub Actions gera os builds sem receber os segredos da VM.
+
+## Credenciais com vários campos
+
+Em **Nova credencial**, adicione campos como `username`, `senha` e `url`. A política de acesso vale para a credencial inteira. Um colaborador autorizado pode consultar todos os campos ou solicitar um campo específico.
+
+| Operação | Resultado |
+| --- | --- |
+| GET `/v1/vaults/{vault}/secrets/{name}` | `{"fields":{"username":"mateus","senha":"…"}}` |
+| GET `/v1/vaults/{vault}/secrets/{name}?field=senha` | `{"value":"…"}` |
+
+O corpo administrativo de criação usa `{"kind":"login","fields":{"username":"mateus","senha":"…"}}`. Ao editar, um campo com `null` preserva seu valor existente. Omitir um campo o remove. O painel apresenta campos existentes com valores em branco para permitir substituição sem revelar o conteúdo. A API aceita até 20 campos, até 8192 bytes por valor e 64 KiB no objeto JSON dos campos.
+
+Segredos existentes de valor único continuam aceitando o corpo com `value` e retornando `{"value":"…"}`. Se você adicionar campos a um segredo antigo, mantenha o campo `value` para preservar as integrações que leem o valor de sempre.
+
+```powershell
+.\shield.exe get financeiro vercel
+.\shield.exe get --raw --field senha financeiro vercel
+.\shield.exe exec --field senha VERCEL_PASSWORD financeiro vercel -- .\minha-skill.exe
+.\shield.exe env set --field senha VERCEL_PASSWORD financeiro vercel
+```

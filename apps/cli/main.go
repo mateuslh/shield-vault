@@ -22,9 +22,9 @@ import (
 const usage = `Mateus Hemkemeier Vaults CLI
 
 Uso
-  shield get [--raw] <cofre> <credencial>
-  shield exec <VAR> <cofre> <credencial> -- <programa> [args...]
-  shield env set <VAR> <cofre> <credencial>  (perfil do usuário no Windows)
+  shield get [--raw] [--field CAMPO] <cofre> <credencial>
+  shield exec [--field CAMPO] <VAR> <cofre> <credencial> -- <programa> [args...]
+  shield env set [--field CAMPO] <VAR> <cofre> <credencial>  (perfil do usuário no Windows)
   shield list
   shield whoami
   shield help
@@ -67,6 +67,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		flags := flag.NewFlagSet("get", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		flags.BoolVar(&raw, "raw", false, "somente o valor")
+		field := flags.String("field", "", "campo da credencial")
 		if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
 			_, err := io.WriteString(out, usage)
 			return err
@@ -74,9 +75,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 			return errors.New("opção inválida. Consulte shield help")
 		}
 		if flags.NArg() != 2 || !identifier.MatchString(flags.Arg(0)) || !identifier.MatchString(flags.Arg(1)) {
-			return errors.New("uso: shield get [--raw] <cofre> <credencial>")
+			return errors.New("uso: shield get [--raw] [--field CAMPO] <cofre> <credencial>")
 		}
-		path = secretPath(flags.Arg(0), flags.Arg(1))
+		var err error
+		path, err = selectedSecretPath(flags.Arg(0), flags.Arg(1), *field)
+		if err != nil {
+			return err
+		}
 	case "list", "whoami":
 		if len(args) != 1 {
 			return errors.New("consulte shield help para ver os comandos")
@@ -104,8 +109,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	return err
 }
 
-func secretPath(vault, name string) string {
-	return "/v1/vaults/" + vault + "/secrets/" + name
+func selectedSecretPath(vault, name, field string) (string, error) {
+	path := "/v1/vaults/" + vault + "/secrets/" + name
+	if field != "" {
+		if !identifier.MatchString(field) {
+			return "", errors.New("nome de campo inválido")
+		}
+		path += "?field=" + field
+	}
+	return path, nil
 }
 
 func secretValue(body []byte) (string, error) {
@@ -113,7 +125,7 @@ func secretValue(body []byte) (string, error) {
 		Value *string `json:"value"`
 	}
 	if json.Unmarshal(body, &secret) != nil || secret.Value == nil {
-		return "", errors.New("resposta sem valor de credencial")
+		return "", errors.New("resposta sem valor único. Para uma credencial com campos, use --field")
 	}
 	return *secret.Value, nil
 }
@@ -128,7 +140,9 @@ func fetch(ctx context.Context, getenv func(string) string, path string) ([]byte
 		return nil, errors.New("configure SHIELD_USER_TOKEN no ambiente")
 	}
 
-	base.Path = strings.TrimRight(base.Path, "/") + path
+	route, query, _ := strings.Cut(path, "?")
+	base.Path = strings.TrimRight(base.Path, "/") + route
+	base.RawQuery = query
 	base.RawPath = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
 	if err != nil {

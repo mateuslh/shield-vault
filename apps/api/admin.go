@@ -58,7 +58,7 @@ func (s service) state(w http.ResponseWriter, r *http.Request) {
 	var body []byte
 	err := s.db.QueryRow(r.Context(), `SELECT json_build_object(
  'vaults', (SELECT coalesce(json_agg(v ORDER BY id),'[]') FROM vaults v),
- 'secrets', (SELECT coalesce(json_agg(x ORDER BY vault,name),'[]') FROM (SELECT vault,name,kind,published FROM secrets) x),
+ 'secrets', (SELECT coalesce(json_agg(x ORDER BY vault,name),'[]') FROM (SELECT vault,name,kind,published,field_names FROM secrets) x),
  'members', (SELECT coalesce(json_agg(m ORDER BY id),'[]') FROM (
    SELECT members.*, t.expires FROM members LEFT JOIN tokens t ON t.member=members.id) m),
  'grants', (SELECT coalesce(json_agg(g ORDER BY member,vault,name),'[]') FROM grants g)
@@ -84,23 +84,6 @@ func (s service) vault(w http.ResponseWriter, r *http.Request) {
 	}
 	s.saveRecord(w, r, `INSERT INTO vaults VALUES($1,$2)`,
 		`ON CONFLICT(id) DO UPDATE SET description=EXCLUDED.description`, r.PathValue("vault"), input.Description)
-}
-func (s service) secret(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Kind  string `json:"kind"`
-		Value string `json:"value"`
-	}
-	if !decode(w, r, &input) {
-		return
-	}
-	if !slug.MatchString(input.Kind) || input.Value == "" || len(input.Value) > 8192 {
-		fail(w, 400, "Informe um tipo válido e um valor de até 8192 bytes.")
-		return
-	}
-	vault, name := r.PathValue("vault"), r.PathValue("name")
-	encrypted := s.cipher.Seal(nil, nil, []byte(input.Value), []byte(vault+"/"+name))
-	s.saveRecord(w, r, `INSERT INTO secrets(vault,name,kind,payload,published) VALUES($1,$2,$3,$4,false)`,
-		`ON CONFLICT(vault,name) DO UPDATE SET kind=EXCLUDED.kind,payload=EXCLUDED.payload`, vault, name, input.Kind, encrypted)
 }
 func (s service) publish(w http.ResponseWriter, r *http.Request) {
 	var input struct {

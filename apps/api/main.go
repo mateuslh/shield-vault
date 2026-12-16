@@ -133,10 +133,16 @@ func (s service) read(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Credencial indisponível.")
 		return
 	}
+	field := r.URL.Query().Get("field")
+	if field != "" && !slug.MatchString(field) {
+		fail(w, 400, "Nome de campo inválido.")
+		return
+	}
 	var payload []byte
-	err := s.db.QueryRow(r.Context(), `SELECT x.payload FROM tokens t
+	var structured bool
+	err := s.db.QueryRow(r.Context(), `SELECT x.payload, x.field_names IS NOT NULL FROM tokens t
  LEFT JOIN grants g ON g.member=t.member AND g.vault=$2 AND g.name=$3
- LEFT JOIN secrets x ON x.vault=g.vault AND x.name=g.name AND x.published`+activeToken, digest, vault, name).Scan(&payload)
+ LEFT JOIN secrets x ON x.vault=g.vault AND x.name=g.name AND x.published`+activeToken, digest, vault, name).Scan(&payload, &structured)
 	if tokenError(w, err) {
 		return
 	}
@@ -149,16 +155,41 @@ func (s service) read(w http.ResponseWriter, r *http.Request) {
 		storageError(w, err)
 		return
 	}
-	reply(w, 200, struct {
-		Value string `json:"value"`
-	}{string(value)})
+	if structured {
+		var fields map[string]string
+		if err := json.Unmarshal(value, &fields); err != nil {
+			storageError(w, err)
+			return
+		}
+		if field == "" {
+			response := map[string]any{"fields": fields}
+			if legacy, ok := fields["value"]; ok {
+				response["value"] = legacy
+			}
+			reply(w, 200, response)
+			return
+		}
+		selected, ok := fields[field]
+		if !ok {
+			fail(w, 404, "Campo indisponível.")
+			return
+		}
+		reply(w, 200, map[string]string{"value": selected})
+		return
+	}
+	if field != "" && field != "value" {
+		fail(w, 404, "Campo indisponível.")
+		return
+	}
+	reply(w, 200, map[string]string{"value": string(value)})
 }
 
 type secret struct {
-	Vault     string `json:"vault"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	Published bool   `json:"published"`
+	Vault      string   `json:"vault"`
+	Name       string   `json:"name"`
+	Kind       string   `json:"kind"`
+	Published  bool     `json:"published"`
+	FieldNames []string `json:"field_names,omitempty"`
 }
 
 func (s service) list(w http.ResponseWriter, r *http.Request) {
@@ -166,8 +197,8 @@ func (s service) list(w http.ResponseWriter, r *http.Request) {
 	if digest == nil {
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT a.vault,a.name,a.kind FROM tokens t
- LEFT JOIN LATERAL (SELECT x.vault,x.name,x.kind FROM grants g JOIN secrets x USING(vault,name)
+	rows, err := s.db.Query(r.Context(), `SELECT a.vault,a.name,a.kind,a.field_names FROM tokens t
+ LEFT JOIN LATERAL (SELECT x.vault,x.name,x.kind,x.field_names FROM grants g JOIN secrets x USING(vault,name)
  WHERE g.member=t.member AND x.published) a ON true`+activeToken+` ORDER BY a.vault,a.name`, digest)
 	if err != nil {
 		storageError(w, err)
@@ -179,12 +210,13 @@ func (s service) list(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		valid = true
 		var vault, name, kind *string
-		if err := rows.Scan(&vault, &name, &kind); err != nil {
+		var names []string
+		if err := rows.Scan(&vault, &name, &kind, &names); err != nil {
 			storageError(w, err)
 			return
 		}
 		if vault != nil {
-			result = append(result, secret{*vault, *name, *kind, true})
+			result = append(result, secret{Vault: *vault, Name: *name, Kind: *kind, Published: true, FieldNames: names})
 		}
 	}
 	if err := rows.Err(); err != nil {

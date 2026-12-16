@@ -15,25 +15,39 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func inject(ctx context.Context, args []string, getenv func(string) string, out io.Writer) error {
 	persistent := args[0] == "env"
-	var name, vault, credential string
+	rest := args[1:]
 	if persistent {
-		if len(args) != 5 || args[1] != "set" {
-			return errors.New("uso: shield env set <VAR> <cofre> <credencial>")
+		if len(rest) == 0 || rest[0] != "set" {
+			return errors.New("uso: shield env set [--field CAMPO] <VAR> <cofre> <credencial>")
+		}
+		rest = rest[1:]
+	}
+	var field string
+	if len(rest) >= 2 && rest[0] == "--field" {
+		field, rest = rest[1], rest[2:]
+		if field == "" {
+			return errors.New("nome de campo inválido")
+		}
+	}
+	if persistent {
+		if len(rest) != 3 {
+			return errors.New("uso: shield env set [--field CAMPO] <VAR> <cofre> <credencial>")
 		}
 		if runtime.GOOS != "windows" {
 			return errors.New("env set está disponível no Windows. Use shield exec para injetar no processo")
 		}
-		name, vault, credential = args[2], args[3], args[4]
-	} else {
-		if len(args) < 6 || args[4] != "--" || args[5] == "" {
-			return errors.New("uso: shield exec <VAR> <cofre> <credencial> -- <programa> [args...]")
-		}
-		name, vault, credential = args[1], args[2], args[3]
+	} else if len(rest) < 5 || rest[3] != "--" || rest[4] == "" {
+		return errors.New("uso: shield exec [--field CAMPO] <VAR> <cofre> <credencial> -- <programa> [args...]")
 	}
+	name, vault, credential := rest[0], rest[1], rest[2]
 	if !envName.MatchString(name) || !identifier.MatchString(vault) || !identifier.MatchString(credential) {
 		return errors.New("nome de variável, cofre ou credencial inválido")
 	}
-	body, err := fetch(ctx, getenv, secretPath(vault, credential))
+	path, err := selectedSecretPath(vault, credential, field)
+	if err != nil {
+		return err
+	}
+	body, err := fetch(ctx, getenv, path)
 	if err != nil {
 		return err
 	}
@@ -47,7 +61,7 @@ func inject(ctx context.Context, args []string, getenv func(string) string, out 
 	if persistent {
 		return setUserEnv(name, value)
 	}
-	cmd := exec.CommandContext(ctx, args[5], args[6:]...)
+	cmd := exec.CommandContext(ctx, rest[4], rest[5:]...)
 	// os/exec keeps the last value for a key, case-insensitively on Windows.
 	cmd.Env = append(cmd.Environ(), name+"="+value)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, os.Stderr

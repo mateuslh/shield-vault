@@ -18,3 +18,4 @@ CREATE TABLE IF NOT EXISTS grants (
  PRIMARY KEY(member,vault,name),
  FOREIGN KEY(vault,name) REFERENCES secrets ON DELETE CASCADE
 );
+ALTER TABLE secrets ADD COLUMN IF NOT EXISTS field_names text[];

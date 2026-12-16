@@ -123,7 +123,11 @@ function signIn() {
   identity.replaceChildren();
   message();
   const box = el('div', undefined, 'login');
-  box.append(header('Entrar no Vault', 'Use seu token para acessar os cofres da empresa.'));
+  const art = el('div', undefined, 'login-art');
+  art.setAttribute('aria-hidden', 'true');
+  art.append(el('div', undefined, 'glass-tile'));
+  const content = el('div', undefined, 'login-content');
+  content.append(header('Seu cofre de credenciais', 'Entre com o token fornecido pela sua equipe.'));
   const login = form([['token', 'Token de acesso', 'password']], 'Entrar', async fields => {
     token = fields.token.trim();
     try { profile = await api('me'); }
@@ -133,7 +137,8 @@ function signIn() {
     catch (error) { signIn(); message(error.message); }
   });
   login.className = 'card';
-  box.append(login);
+  content.append(login);
+  box.append(art, content);
   screen.replaceChildren(box);
 }
 
@@ -189,6 +194,10 @@ function inventory(title, nodes, placeholder, empty, style = 'inventory') {
   return section;
 }
 
+function countLabel(number, singular, plural) {
+  return number + ' ' + (number === 1 ? singular : plural);
+}
+
 function searchable(node, ...values) {
   node.dataset.search = values.join(' ').toLocaleLowerCase('pt-BR');
   return node;
@@ -199,10 +208,10 @@ function renderIntegration() {
   const examples = [
     ['PowerShell · Processo da skill',
       'O comando substitui a variável para o programa iniciado e seus subprocessos.',
-      '$env:SHIELD_URL = "' + location.origin + '"\n.\\shield.exe exec PAYMENT_API_KEY financeiro api-pagamentos -- .\\minha-skill.exe'],
+      '$env:SHIELD_URL = "' + location.origin + '"\n.\\shield.exe exec --field senha VERCEL_PASSWORD financeiro vercel -- .\\minha-skill.exe'],
     ['PowerShell · Perfil do Windows',
       'Grava o valor no perfil do usuário. Reabra o terminal para carregar a atualização.',
-      '.\\shield.exe env set PAYMENT_API_KEY financeiro api-pagamentos']
+      '.\\shield.exe env set --field senha VERCEL_PASSWORD financeiro vercel']
   ];
   for (const [title, description, snippet] of examples) {
     const card = el('section', undefined, 'card stack');
@@ -228,13 +237,14 @@ async function render() {
       return searchable(row(entry.name, entry.vault, [
         button('Revelar', async () => {
           const data = await api(path);
-          showValue(entry.name, data.value, 'Copiar valor');
+          if (data.fields) showFields(entry.name, data.fields);
+          else showValue(entry.name, data.value, 'Copiar valor');
         }, 'primary'),
         button('Copiar endpoint', () => copy(location.origin + '/v1/' + path), 'quiet')
-      ], [[entry.kind]], 'row resource'), entry.name, entry.vault, entry.kind);
+      ], [[entry.kind], [countLabel(entry.field_names?.length || 1, 'campo', 'campos')]], 'row resource'), entry.name, entry.vault, entry.kind, ...(entry.field_names || []));
     });
     screen.replaceChildren(
-      header('Minhas credenciais', 'Consulte os segredos liberados para o seu token.', button('Integrar uma skill', async () => { tab = 'integration'; await render(); }, 'primary')),
+      header('Credenciais', 'O acesso compartilhado com você, reunido em um só lugar.', button('Integrar uma skill', async () => { tab = 'integration'; await render(); }, 'primary')),
       metrics([['Credenciais disponíveis', secrets.length], ['Cofres com acesso', new Set(secrets.map(entry => entry.vault)).size]]),
       inventory('Credenciais publicadas', cards, 'Buscar credenciais', 'Nenhuma credencial foi publicada para você.', 'tiles')
     );
@@ -265,6 +275,109 @@ function showValue(title, value, label, explanation) {
   open(title, content);
 }
 
+function showFields(title, fields) {
+  const content = el('div', undefined, 'stack');
+  const feedback = el('p');
+  feedback.setAttribute('role', 'status');
+  for (const [key, value] of Object.entries(fields)) {
+    const item = el('section', undefined, 'field-view');
+    const details = el('div', undefined, 'field-details');
+    const display = el('code', '••••••••');
+    details.append(el('h3', key), display);
+    const controls = el('div', undefined, 'actions');
+    const reveal = button('Mostrar', () => {
+      const visible = reveal.getAttribute('aria-pressed') === 'true';
+      display.textContent = visible ? '••••••••' : value;
+      reveal.textContent = visible ? 'Mostrar' : 'Ocultar';
+      reveal.setAttribute('aria-pressed', String(!visible));
+    }, 'quiet');
+    reveal.setAttribute('aria-pressed', 'false');
+    const copyField = button('Copiar', async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        feedback.textContent = key + ' copiado.';
+      } catch {
+        feedback.textContent = 'Não foi possível copiar. Mostre o campo para selecionar o valor.';
+      }
+    });
+    controls.append(reveal, copyField);
+    item.append(details, controls);
+    content.append(item);
+  }
+  content.append(feedback);
+  open(title, content);
+}
+
+function editFields(vault, entry) {
+  const fieldset = el('fieldset', undefined, 'field-editor');
+  const legend = el('legend', 'Campos');
+  const rows = el('div', undefined, 'stack');
+  const errorText = el('p', undefined, 'field-hint');
+  const add = button('+ Adicionar campo', () => appendField()?.focus(), 'quiet');
+  fieldset.append(legend, rows, add);
+  const editor = form([
+    ...(!entry ? [['id', 'Identificador da credencial']] : []),
+    ['kind', 'Tipo', 'text', entry?.kind || 'login']
+  ], 'Salvar credencial', async data => {
+    const fields = Object.create(null);
+    for (const row of rows.children) {
+      const key = row.querySelector('[data-key]').value.trim();
+      const value = row.querySelector('[data-value]').value;
+      if (Object.hasOwn(fields, key)) throw new Error('Cada campo deve ter um nome diferente.');
+      fields[key] = value || null;
+    }
+    const payload = { kind: data.kind, fields };
+    if (entry && !entry.field_names && Object.keys(fields).length === 1 && fields.value !== null && fields.value !== undefined) {
+      delete payload.fields;
+      payload.value = fields.value;
+    }
+    await save(`secrets/${vault}/${entry?.name || data.id}`, 'PUT', payload, !entry);
+  });
+  editor.insertBefore(fieldset, editor.lastElementChild.previousElementSibling);
+  if (entry) {
+    errorText.textContent = 'Deixe o valor em branco para manter um campo existente. Remover um campo o exclui ao salvar.';
+    fieldset.insertBefore(errorText, rows);
+  }
+  function appendField(existing = '') {
+    if (rows.children.length >= 20) return;
+    const item = el('div', undefined, 'field-row');
+    const keyLabel = el('label', 'Nome do campo');
+    const valueLabel = el('label', 'Valor');
+    const key = el('input');
+    const value = el('textarea');
+    key.dataset.key = '';
+    key.required = true;
+    key.pattern = '[a-z0-9][a-z0-9_\\-]{0,63}';
+    key.placeholder = 'ex. username';
+    key.value = existing;
+    key.readOnly = Boolean(existing);
+    value.dataset.value = '';
+    value.required = !existing;
+    value.rows = 1;
+    value.placeholder = existing ? 'Manter valor atual' : 'Digite o valor';
+    value.autocomplete = 'off';
+    value.spellcheck = false;
+    keyLabel.append(key);
+    valueLabel.append(value);
+    const removeField = button('×', () => {
+      item.remove();
+      refreshFieldControls();
+    }, 'quiet danger');
+    if (existing) removeField.setAttribute('aria-label', 'Remover campo ' + existing);
+    else removeField.setAttribute('aria-label', 'Remover campo');
+    item.append(keyLabel, valueLabel, removeField);
+    rows.append(item);
+    refreshFieldControls();
+    return key;
+  }
+  function refreshFieldControls() {
+    add.disabled = rows.children.length >= 20;
+    for (const row of rows.children) row.querySelector('button').hidden = rows.children.length === 1;
+  }
+  for (const name of entry?.field_names || (entry ? ['value'] : [''])) appendField(name);
+  open(entry?.name || 'Nova credencial', editor);
+}
+
 async function save(path, method, body, create = false) {
   await api('admin/' + path, method, body, create ? { 'If-None-Match': '*' } : {});
   await render();
@@ -282,11 +395,7 @@ function renderVaults(state) {
     ...(!vault ? [['id', 'Identificador do cofre']] : []),
     ['description', 'Descrição', 'textarea', vault?.description]
   ], 'Salvar cofre', data => save('vaults/' + (vault?.id || data.id), 'PUT', { description: data.description }, !vault)));
-  const editSecret = (vault, entry) => open(entry ? 'Atualizar credencial' : 'Nova credencial', form([
-    ...(!entry ? [['id', 'Identificador da credencial']] : []),
-    ['kind', 'Tipo', 'text', entry?.kind || 'senha'],
-    ['value', entry ? 'Novo valor' : 'Valor', 'textarea']
-  ], 'Salvar credencial', data => save(`secrets/${vault}/${entry?.name || data.id}`, 'PUT', { kind: data.kind, value: data.value }, !entry)));
+  const editSecret = (vault, entry) => editFields(vault, entry);
   for (const vault of state.vaults) {
     const group = el('section', undefined, 'group');
     const entries = byVault[vault.id] || [];
@@ -294,7 +403,7 @@ function renderVaults(state) {
       button('Nova credencial', () => editSecret(vault.id), 'primary'),
       button('Editar cofre', () => editVault(vault)),
       button('Excluir cofre', () => remove('vaults/' + vault.id, 'Excluir este cofre vazio?'), 'quiet danger')
-    ], [[entries.length + ' credenciais']]);
+    ], [[countLabel(entries.length, 'credencial', 'credenciais')]]);
     title.classList.add('vault-title');
     group.append(title);
     for (const entry of entries) {
@@ -303,11 +412,11 @@ function renderVaults(state) {
         button(entry.published ? 'Despublicar' : 'Publicar', () => save(path, 'PATCH', { published: !entry.published })),
         button('Editar', () => editSecret(vault.id, entry)),
         button('Excluir', () => remove(path, 'Excluir a credencial e suas permissões?'), 'quiet danger')
-      ], [[entry.kind], [entry.published ? 'Publicada' : 'Rascunho', entry.published]]);
+      ], [[entry.kind], [countLabel(entry.field_names?.length || 1, 'campo', 'campos')], [entry.published ? 'Publicada' : 'Rascunho', entry.published]]);
       item.classList.add('secret-row');
       group.append(item);
     }
-    groups.push(searchable(group, vault.id, vault.description, ...entries.flatMap(entry => [entry.name, entry.kind])));
+    groups.push(searchable(group, vault.id, vault.description, ...entries.flatMap(entry => [entry.name, entry.kind, ...(entry.field_names || [])])));
   }
   screen.replaceChildren(
     header('Cofres', 'Organize e publique as credenciais usadas pelas skills.', button('Novo cofre', () => editVault(), 'primary')),
@@ -340,7 +449,7 @@ function renderMembers(state) {
       ...(member.expires ? [button('Revogar token', () => remove(path + '/token', 'Revogar o token deste colaborador?'))] : []),
       button('Editar', () => editMember(member)),
       button('Excluir', () => remove(path, 'Excluir o colaborador, o token e suas permissões?'), 'quiet danger')
-    ], [[grants.length + ' permissões'], ...(expiry > now ? [['Token ativo', true]] : [])]), member.label, member.id));
+    ], [[countLabel(grants.length, 'permissão', 'permissões')], ...(expiry > now ? [['Token ativo', true]] : [])]), member.label, member.id));
   }
   screen.replaceChildren(
     header('Colaboradores', 'Gerencie tokens e escolha quais credenciais cada pessoa pode consultar.', button('Novo colaborador', () => editMember(), 'primary')),
