@@ -5,7 +5,7 @@
   "rewrites": [
     {
       "source": "/v1/:path*",
-      "destination": "https://recording-api.mateuslh.com/v1/:path*"
+      "destination": "https://shield-api.mateuslh.com/v1/:path*"
     }
   ],
   "headers": [
