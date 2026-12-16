@@ -69,7 +69,7 @@ Todas as rotas abaixo começam com `/v1/admin` e exigem o token administrativo. 
 
 O GET de segredo usa uma consulta parametrizada com chaves indexadas e descriptografa somente o valor autorizado. O pool aceita até 12 conexões ao PostgreSQL. O processo Go serve os arquivos estáticos diretamente e usa AES-256-GCM para os valores armazenados. O banco guarda somente o hash SHA-256 dos tokens aleatórios de colaboradores. O token administrativo gerencia metadados e permissões e é recusado pelo endpoint de leitura.
 
-Para acesso pela empresa, sirva a aplicação atrás de um proxy HTTPS que preserve o cabeçalho Authorization e omita tokens e valores dos logs. Configure a conexão com um PostgreSQL remoto para verificar o TLS. Guarde `VAULT_KEY` separadamente do banco. Restaurar os dados criptografados requer a chave original. O painel mantém o token em memória até sair ou recarregar a página.
+Para acesso pela empresa, sirva a aplicação atrás de um proxy HTTPS que preserve o cabeçalho Authorization e omita tokens e valores dos logs. Configure a conexão com um PostgreSQL remoto para verificar o TLS. Guarde `VAULT_KEY` separadamente do banco. Restaurar os dados criptografados requer a chave original. O painel troca o token por uma sessão de navegador com cookie HttpOnly, Secure e SameSite, válida por até 12 horas. Recarregar a página mantém a sessão. Sair revoga a sessão no servidor. A API das skills continua usando o token individual.
 
 A interface de gerenciamento pode atribuir permissões a colaboradores. Proteja o token administrativo como uma credencial privilegiada. Esta versão usa uma chave de dados configurada externamente e um token administrativo único. Auditoria persistente, SSO e rotação da chave de dados ainda não estão implementados.
 
@@ -142,7 +142,7 @@ Em **Nova credencial**, adicione campos como `username`, `senha` e `url`. A pol�
 | GET `/v1/vaults/{vault}/secrets/{name}` | `{"fields":{"username":"mateus","senha":"…"}}` |
 | GET `/v1/vaults/{vault}/secrets/{name}?field=senha` | `{"value":"…"}` |
 
-O corpo administrativo de criação usa `{"kind":"login","fields":{"username":"mateus","senha":"…"}}`. Ao editar, um campo com `null` preserva seu valor existente. Omitir um campo o remove. O painel apresenta campos existentes com valores em branco para permitir substituição sem revelar o conteúdo. A API aceita até 20 campos, até 8192 bytes por valor e 64 KiB no objeto JSON dos campos.
+O corpo administrativo de criação usa `{"kind":"login","fields":{"username":"mateus","senha":"…"}}`. Ao editar, um campo com `null` preserva seu valor existente. Omitir um campo o remove. O painel apresenta campos existentes com valores em branco para permitir substituição sem revelar o conteúdo. A API aceita até 1000 campos, até 8192 bytes por valor e 1 MiB no objeto JSON dos campos.
 
 Segredos existentes de valor único continuam aceitando o corpo com `value` e retornando `{"value":"…"}`. Se você adicionar campos a um segredo antigo, mantenha o campo `value` para preservar as integrações que leem o valor de sempre.
 
@@ -155,7 +155,7 @@ Segredos existentes de valor único continuam aceitando o corpo com `value` e re
 
 ## Setores e validade do token
 
-Em **Setores**, crie um setor e escolha quais credenciais ele pode acessar. Associe o colaborador ao setor na tela **Colaboradores**. O token individual passa a acessar a união das credenciais publicadas do setor e das concedidas diretamente à pessoa. Ao remover alguém do setor, a pessoa perde o acesso herdado. As permissões individuais continuam vigentes.
+Em **Setores**, crie um setor e escolha quais credenciais ele pode acessar. Associe o colaborador a quantos setores precisar na tela **Colaboradores**. O token individual passa a acessar a união das credenciais publicadas de todos os seus setores e das concedidas diretamente à pessoa. Ao remover alguém do setor, a pessoa perde o acesso herdado. As permissões individuais continuam vigentes.
 
 Na emissão, escolha uma duração de 1 a 2160 horas ou **Sem expiração**. Um token sem expiração continua válido até ser revogado ou substituído. O token identifica uma única pessoa, independentemente do setor.
 
@@ -164,7 +164,13 @@ Na emissão, escolha uma duração de 1 a 2160 horas ou **Sem expiração**. Um 
 | PUT | `/sectors/{sector}` | `{"label":"Engenharia"}` |
 | DELETE | `/sectors/{sector}` | |
 | PUT, DELETE | `/sector-grants/{sector}/{vault}/{name}` | |
-| PUT | `/members/{member}` | `{"label":"Ana","sector":"engenharia"}` |
+| PUT | `/members/{member}` | `{"label":"Ana","sectors":["engenharia","design"]}` |
 | POST | `/members/{member}/token` | `{"permanent":true}` ou `{"hours":168}` |
 
-Na atualização do colaborador, envie `"sector":""` para remover a associação. Omitir a propriedade preserva o setor anterior.
+Na atualização do colaborador, envie `"sectors":[]` para remover todas as associações. Omitir a propriedade preserva as associações anteriores. O formato antigo `"sector":"engenharia"` continua aceito para configurar um único setor.
+
+## Navegação de catálogos grandes
+
+Escolha um cofre na lista de **Cofres** e use **Nova credencial** dentro dele. Para cadastrar centenas de campos juntos, selecione **Importar campos em JSON** e cole um objeto de chaves e valores de texto. Abra a credencial para buscar, adicionar, atualizar ou remover um campo por vez. Na tela do colaborador, apenas o campo selecionado é revelado.
+
+O painel pede 20 itens por página. As consultas de catálogo aceitam `q`, `offset` e `limit` (de 1 a 100), e retornam `{"items":[...],"more":true}` quando existe uma próxima página. Use `GET /v1/catalog` para o catálogo do colaborador e `GET /v1/vaults/{vault}/secrets/{name}/fields` para os nomes dos campos. `GET /v1/secrets` e a leitura de uma credencial inteira continuam disponíveis para integrações existentes.

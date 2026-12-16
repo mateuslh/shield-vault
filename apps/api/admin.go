@@ -19,7 +19,7 @@ func (s service) registerAdmin(mux *http.ServeMux) {
 				fail(w, 403, "Acesso administrativo necessário.")
 				return
 			}
-			for _, key := range []string{"vault", "name", "member", "sector"} {
+			for _, key := range []string{"vault", "name", "member", "sector", "field"} {
 				if value := r.PathValue(key); value != "" && !slug.MatchString(value) {
 					fail(w, 400, "Identificador inválido.")
 					return
@@ -29,6 +29,10 @@ func (s service) registerAdmin(mux *http.ServeMux) {
 		})
 	}
 	handle("GET /v1/admin/state", s.state)
+	handle("GET /v1/admin/browse/{resource}", s.browse)
+	handle("GET /v1/admin/secrets/{vault}/{name}/fields", s.adminFields)
+	handle("PUT /v1/admin/secrets/{vault}/{name}/fields/{field}", s.changeField)
+	handle("DELETE /v1/admin/secrets/{vault}/{name}/fields/{field}", s.changeField)
 	handle("PUT /v1/admin/vaults/{vault}", s.vault)
 	handle("PUT /v1/admin/secrets/{vault}/{name}", s.secret)
 	handle("PATCH /v1/admin/secrets/{vault}/{name}", s.publish)
@@ -71,7 +75,7 @@ func (s service) state(w http.ResponseWriter, r *http.Request) {
  'vaults', (SELECT coalesce(json_agg(v ORDER BY id),'[]') FROM vaults v),
  'secrets', (SELECT coalesce(json_agg(x ORDER BY vault,name),'[]') FROM (SELECT vault,name,kind,published,field_names FROM secrets) x),
  'members', (SELECT coalesce(json_agg(m ORDER BY id),'[]') FROM (
-   SELECT members.*, t.expires, t.member IS NOT NULL AS has_token FROM members LEFT JOIN tokens t ON t.member=members.id) m),
+   SELECT m.*, t.expires, t.member IS NOT NULL AS has_token, ARRAY(`+memberSectorIDs+`) AS sectors FROM members m LEFT JOIN tokens t ON t.member=m.id) m),
  'grants', (SELECT coalesce(json_agg(g ORDER BY member,vault,name),'[]') FROM grants g),
  'sectors', (SELECT coalesce(json_agg(s ORDER BY label,id),'[]') FROM sectors s),
  'sector_grants', (SELECT coalesce(json_agg(sg ORDER BY sector,vault,name),'[]') FROM sector_grants sg)
@@ -100,21 +104,29 @@ func (s service) vault(w http.ResponseWriter, r *http.Request) {
 }
 func (s service) publish(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Published *bool `json:"published"`
+		Published *bool   `json:"published"`
+		Kind      *string `json:"kind"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
-	if input.Published == nil {
-		fail(w, 400, "Informe o estado de publicação.")
+	if input.Published == nil && input.Kind == nil {
+		fail(w, 400, "Informe a publicação ou o tipo.")
 		return
 	}
-	s.change(w, r, true, `UPDATE secrets SET published=$3 WHERE vault=$1 AND name=$2`, r.PathValue("vault"), r.PathValue("name"), *input.Published)
+	if input.Kind != nil && !slug.MatchString(*input.Kind) {
+		fail(w, 400, "Tipo inválido.")
+		return
+	}
+	s.change(w, r, true, `UPDATE secrets SET published=coalesce($3,published),kind=coalesce($4,kind) WHERE vault=$1 AND name=$2`,
+		r.PathValue("vault"), r.PathValue("name"), input.Published, input.Kind)
 }
+
 func (s service) member(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Label  string  `json:"label"`
-		Sector *string `json:"sector"`
+		Label   string   `json:"label"`
+		Sector  *string  `json:"sector"`
+		Sectors []string `json:"sectors"`
 	}
 	if !decode(w, r, &input) {
 		return
@@ -124,13 +136,75 @@ func (s service) member(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Informe um nome de até 160 bytes.")
 		return
 	}
-	if input.Sector != nil && *input.Sector != "" && !slug.MatchString(*input.Sector) {
-		fail(w, 400, "Identificador de setor inválido.")
+	id := r.PathValue("member")
+	if input.Sector != nil {
+		if input.Sectors != nil {
+			fail(w, 400, "Envie apenas sector ou sectors.")
+			return
+		}
+		input.Sectors = []string{}
+		if *input.Sector != "" {
+			input.Sectors = append(input.Sectors, *input.Sector)
+		}
+	}
+	if input.Sectors == nil {
+		s.saveRecord(w, r, `INSERT INTO members(id,label) VALUES($1,$2)`,
+			`ON CONFLICT(id) DO UPDATE SET label=EXCLUDED.label`, id, input.Label)
 		return
 	}
-	s.saveRecord(w, r, `INSERT INTO members(id,label,sector) VALUES($1,$2,NULLIF($3::text,''))`,
-		`ON CONFLICT(id) DO UPDATE SET label=EXCLUDED.label,sector=CASE WHEN $3 IS NULL THEN members.sector ELSE EXCLUDED.sector END`,
-		r.PathValue("member"), input.Label, input.Sector)
+	if len(input.Sectors) > 1000 {
+		fail(w, 400, "Selecione até 1000 setores.")
+		return
+	}
+	seen := make(map[string]bool, len(input.Sectors))
+	for _, sector := range input.Sectors {
+		if !slug.MatchString(sector) || seen[sector] {
+			fail(w, 400, "Informe setores válidos e únicos.")
+			return
+		}
+		seen[sector] = true
+	}
+	var primary *string
+	var extra []string
+	if len(input.Sectors) > 0 {
+		primary = &input.Sectors[0]
+		extra = input.Sectors[1:]
+	}
+	tx, err := s.db.Begin(r.Context())
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	const insert = `INSERT INTO members(id,label,sector) VALUES($1,$2,$3)`
+	conflict := `ON CONFLICT(id) DO UPDATE SET label=EXCLUDED.label,sector=EXCLUDED.sector`
+	if r.Header.Get("If-None-Match") == "*" {
+		conflict = `ON CONFLICT(id) DO NOTHING`
+	}
+	result, err := tx.Exec(r.Context(), insert+" "+conflict, id, input.Label, primary)
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	if result.RowsAffected() == 0 {
+		fail(w, 412, "Este identificador já está em uso.")
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `DELETE FROM member_sectors WHERE member=$1`, id); err != nil {
+		storageError(w, err)
+		return
+	}
+	if len(extra) > 0 {
+		if _, err = tx.Exec(r.Context(), `INSERT INTO member_sectors(member,sector) SELECT $1,unnest($2::text[])`, id, extra); err != nil {
+			storageError(w, err)
+			return
+		}
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		storageError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s service) sector(w http.ResponseWriter, r *http.Request) {

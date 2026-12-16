@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -143,6 +144,71 @@ func TestSectorAccessAndPermanentTokens(t *testing.T) {
 	request(http.MethodDelete, "/v1/admin/sector-grants/engineering/work/shared", admin, "", 204)
 	request(http.MethodGet, shared, ana, "", 404)
 	put("sector-grants/engineering/work/shared", "")
+	put("sectors/design", `{"label":"Design"}`)
+	put("sector-grants/design/work/personal", "")
+	put("members/ana", `{"label":"Ana","sectors":["engineering","design"]}`)
+	request(http.MethodGet, shared, ana, "", 200)
+	request(http.MethodGet, personal, ana, "", 200)
+	request(http.MethodDelete, "/v1/admin/grants/ana/work/personal", admin, "", 204)
+	request(http.MethodGet, personal, ana, "", 200)
+	request(http.MethodGet, "/v1/catalog?limit=1&q=shared", ana, "", 200)
+	request(http.MethodGet, "/v1/admin/browse/members?limit=1&q=design", admin, "", 200)
+	request(http.MethodGet, "/v1/admin/browse/permissions?scope=member&id=ana&limit=1", admin, "", 200)
+
+	fields := map[string]string{}
+	for index := 0; index < 350; index++ {
+		fields[fmt.Sprintf("field_%03d", index)] = "fixture-value"
+	}
+	body, err := json.Marshal(map[string]any{"kind": "login", "fields": fields})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("secrets/work/bulk", string(body))
+	request(http.MethodPatch, "/v1/admin/secrets/work/bulk", admin, `{"published":true}`, 204)
+	put("sector-grants/design/work/bulk", "")
+	const bulk = "/v1/vaults/work/secrets/bulk"
+	data := request(http.MethodGet, bulk+"/fields?limit=20&offset=20", ana, "", 200)
+	var page struct {
+		Items []string `json:"items"`
+		More  bool     `json:"more"`
+	}
+	if err = json.Unmarshal(data, &page); err != nil || len(page.Items) != 20 || page.Items[0] != "field_020" || !page.More {
+		t.Fatalf("invalid field page: %s (%v)", data, err)
+	}
+	request(http.MethodGet, bulk+"/fields", leo, "", 404)
+	put("secrets/work/bulk/fields/field_250", `{"value":"changed"}`)
+	data = request(http.MethodGet, bulk+"?field=field_250", ana, "", 200)
+	if string(bytes.TrimSpace(data)) != `{"value":"changed"}` {
+		t.Fatal("field update was not visible")
+	}
+
+	login := httptest.NewRequest(http.MethodPost, "/v1/session", nil)
+	login.Header.Set("Authorization", "Bearer "+admin)
+	login.Header.Set("X-Vault-Session", "1")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, login)
+	cookies := recorder.Result().Cookies()
+	if recorder.Code != 200 || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatal("browser session did not issue a protected cookie")
+	}
+	browserRequest := func(method, path string, csrf bool, want int) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.AddCookie(cookies[0])
+		if csrf {
+			r.Header.Set("X-Vault-Session", "1")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, r)
+		if response.Code != want {
+			t.Fatalf("browser %s %s: got %d, want %d", method, path, response.Code, want)
+		}
+	}
+	browserRequest(http.MethodGet, "/v1/me", false, 200)
+	browserRequest(http.MethodDelete, "/v1/admin/sectors/design", false, 403)
+	browserRequest(http.MethodDelete, "/v1/session", true, 204)
+	browserRequest(http.MethodGet, "/v1/me", false, 401)
+
 	request(http.MethodDelete, "/v1/admin/sectors/engineering", admin, "", 204)
 	request(http.MethodGet, shared, ana, "", 404)
 	request(http.MethodGet, personal, ana, "", 200)

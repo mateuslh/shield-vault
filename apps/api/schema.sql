@@ -31,3 +31,15 @@ CREATE TABLE IF NOT EXISTS sector_grants (
  FOREIGN KEY(vault,name) REFERENCES secrets ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS sector_grants_secret_idx ON sector_grants(vault,name);
+CREATE TABLE IF NOT EXISTS member_sectors (
+ member text REFERENCES members ON DELETE CASCADE,
+ sector text REFERENCES sectors ON DELETE CASCADE,
+ PRIMARY KEY(member,sector)
+);
+CREATE INDEX IF NOT EXISTS member_sectors_sector_idx ON member_sectors(sector,member);
+CREATE TABLE IF NOT EXISTS browser_sessions (
+ digest bytea PRIMARY KEY,
+ credential_digest bytea NOT NULL,
+ expires timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS browser_sessions_expires_idx ON browser_sessions(expires);

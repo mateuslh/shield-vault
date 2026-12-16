@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -77,7 +76,11 @@ func (s service) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(web.Files))
 	mux.HandleFunc("GET /v1/me", s.me)
+	mux.HandleFunc("POST /v1/session", s.startSession)
+	mux.HandleFunc("DELETE /v1/session", s.endSession)
 	mux.HandleFunc("GET /v1/secrets", s.list)
+	mux.HandleFunc("GET /v1/catalog", s.catalog)
+	mux.HandleFunc("GET /v1/vaults/{vault}/secrets/{name}/fields", s.memberFields)
 	mux.HandleFunc("GET /v1/vaults/{vault}/secrets/{name}", s.read)
 	s.registerAdmin(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -91,12 +94,11 @@ func (s service) routes() http.Handler {
 	})
 }
 func (s service) auth(r *http.Request) ([]byte, bool) {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" || len(token) > 512 {
-		return nil, false
-	}
-	digest := sha256.Sum256([]byte(token))
-	return digest[:], subtle.ConstantTimeCompare(digest[:], s.admin[:]) == 1
+	digest := s.requestDigest(r)
+	return digest, s.isAdmin(digest)
+}
+func (s service) isAdmin(digest []byte) bool {
+	return subtle.ConstantTimeCompare(digest, s.admin[:]) == 1
 }
 func (s service) collaborator(w http.ResponseWriter, r *http.Request) []byte {
 	digest, admin := s.auth(r)
@@ -107,26 +109,23 @@ func (s service) collaborator(w http.ResponseWriter, r *http.Request) []byte {
 	return digest
 }
 func (s service) me(w http.ResponseWriter, r *http.Request) {
-	digest, admin := s.auth(r)
-	if admin {
-		reply(w, 200, map[string]string{"role": "admin", "label": "Administrador"})
-		return
-	}
-	var label string
-	var sector *string
-	err := s.db.QueryRow(r.Context(), `SELECT m.label, sc.label FROM tokens t JOIN members m ON m.id=t.member
- LEFT JOIN sectors sc ON sc.id=m.sector`+activeToken, digest).Scan(&label, &sector)
+	profile, err := s.profile(r, s.requestDigest(r))
 	if tokenError(w, err) {
 		return
-	}
-	profile := map[string]string{"role": "member", "label": label}
-	if sector != nil {
-		profile["sector"] = *sector
 	}
 	reply(w, 200, profile)
 }
 
+const memberSectorIDs = `SELECT m.sector WHERE m.sector IS NOT NULL
+ UNION ALL SELECT ms.sector FROM member_sectors ms WHERE ms.member=m.id`
+
 const activeToken = ` WHERE t.digest=$1 AND (t.expires IS NULL OR t.expires>now())`
+
+const credentialScope = ` FROM tokens t JOIN members m ON m.id=t.member
+ LEFT JOIN secrets x ON x.vault=$2 AND x.name=$3 AND x.published AND (
+   EXISTS (SELECT 1 FROM grants g WHERE g.member=m.id AND g.vault=x.vault AND g.name=x.name)
+   OR EXISTS (SELECT 1 FROM sector_grants sg WHERE sg.sector IN (` + memberSectorIDs + `) AND sg.vault=x.vault AND sg.name=x.name)
+ )`
 
 func (s service) read(w http.ResponseWriter, r *http.Request) {
 	digest := s.collaborator(w, r)
@@ -145,12 +144,7 @@ func (s service) read(w http.ResponseWriter, r *http.Request) {
 	}
 	var payload []byte
 	var structured bool
-	err := s.db.QueryRow(r.Context(), `SELECT x.payload, x.field_names IS NOT NULL FROM tokens t
- JOIN members m ON m.id=t.member
- LEFT JOIN secrets x ON x.vault=$2 AND x.name=$3 AND x.published AND (
-   EXISTS (SELECT 1 FROM grants g WHERE g.member=m.id AND g.vault=x.vault AND g.name=x.name)
-   OR EXISTS (SELECT 1 FROM sector_grants sg WHERE sg.sector=m.sector AND sg.vault=x.vault AND sg.name=x.name)
- )`+activeToken, digest, vault, name).Scan(&payload, &structured)
+	err := s.db.QueryRow(r.Context(), `SELECT x.payload, x.field_names IS NOT NULL`+credentialScope+activeToken, digest, vault, name).Scan(&payload, &structured)
 	if tokenError(w, err) {
 		return
 	}
@@ -207,13 +201,7 @@ func (s service) list(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.db.Query(r.Context(), `SELECT a.vault,a.name,a.kind,a.field_names FROM tokens t
  JOIN members m ON m.id=t.member
- LEFT JOIN LATERAL (
-   SELECT x.vault,x.name,x.kind,x.field_names FROM (
-     SELECT vault,name FROM grants WHERE member=m.id
-     UNION
-     SELECT vault,name FROM sector_grants WHERE sector=m.sector
-   ) visible JOIN secrets x USING(vault,name) WHERE x.published
- ) a ON true`+activeToken+` ORDER BY a.vault,a.name`, digest)
+ LEFT JOIN LATERAL (`+visibleCredentials+`) a ON true`+activeToken+` ORDER BY a.vault,a.name`, digest)
 	if err != nil {
 		storageError(w, err)
 		return
@@ -253,7 +241,7 @@ func fail(w http.ResponseWriter, status int, message string) {
 	reply(w, status, map[string]string{"error": message})
 }
 func decode(w http.ResponseWriter, r *http.Request, target any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 	dec.DisallowUnknownFields()
 	if dec.Decode(target) != nil || dec.Decode(new(any)) != io.EOF {
 		fail(w, 400, "Corpo JSON inválido ou muito grande.")
