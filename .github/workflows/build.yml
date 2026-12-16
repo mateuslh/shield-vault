@@ -27,9 +27,10 @@ jobs:
           go build -trimpath -o "$env:RUNNER_TEMP/shield-download.exe" ./apps/cli
           if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar a CLI' }
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'vault-profile'
-          $key = Get-Item HKCU:\Environment
+          $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
           $baseline = '%USERPROFILE%\shield-fixture'
           $key.SetValue('Path', $baseline, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+          $key.Dispose()
           [Environment]::SetEnvironmentVariable('SHIELD_URL', 'https://example.com', 'User')
           & "$env:RUNNER_TEMP/shield-download.exe" install
           if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar no perfil' }
